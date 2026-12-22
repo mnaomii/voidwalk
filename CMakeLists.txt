@@ -72,6 +72,9 @@ target_include_directories(voidwalk-core PUBLIC
 find_package(Threads REQUIRED)
 target_link_libraries(voidwalk-core PUBLIC Threads::Threads)
 
+# `--json` reports the version; project() above is its only copy.
+target_compile_definitions(voidwalk-core PUBLIC VOIDWALK_VERSION="${PROJECT_VERSION}")
+
 # ---------------------------------------------------------------------------
 # voidwalk — one executable that bundles every frontend. src/main.cpp routes
 # by argv[1]:
@@ -203,6 +206,7 @@ if(VOIDWALK_BUILD_TESTS)
         tests/address_space/address_space_tests.cpp
         tests/arch/x86_64/amd64_tests.cpp
         tests/arch/x86_64/ia32_tests.cpp
+        tests/cli/json_output_tests.cpp
         tests/concurrency/async_decode_tests.cpp
         tests/disassembler/elf_sections_tests.cpp
         tests/disassembler/loader_tests.cpp

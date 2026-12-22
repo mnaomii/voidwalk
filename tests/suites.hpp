@@ -16,3 +16,4 @@ void run_sweep_tests();
 void run_malformed_tests();
 void run_async_decode_tests();
 void run_real_binary_tests();
+void run_json_output_tests();
