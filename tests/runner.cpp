@@ -55,6 +55,9 @@ int runTests() {
     // --- threading contract -------------------------------------------------
     section("Async decode");    run_async_decode_tests();
 
+    // --- machine-readable output --------------------------------------------
+    section("JSON output");     run_json_output_tests();
+
     // --- end to end ---------------------------------------------------------
     section("Real binaries");   run_real_binary_tests();
 

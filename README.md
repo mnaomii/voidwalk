@@ -86,6 +86,7 @@ voidwalk --gui [binary]               open the GUI, optionally loading <binary>
 voidwalk [--tui] <binary>             open the terminal UI
 voidwalk --print <binary> [out...]    disassemble to stdout (and to each extra file given)
 voidwalk --dump-hex <binary>          hex dump
+voidwalk --json <binary>              sections and disassembly as one JSON document
 voidwalk --help                       show usage
 ```
 

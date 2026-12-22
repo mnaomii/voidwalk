@@ -1,6 +1,7 @@
 #pragma once
 #include "cli/print_to_console.hpp"
 #include "cli/hex_reader.hpp"
+#include "cli/json_output.hpp"
 
 #include <stdexcept>
 #include <string>
@@ -14,6 +15,7 @@ namespace cli {
 //
 //   --print    <binary> [outfile...]   disassemble to stdout and each outfile
 //   --dump-hex <binary>                hex dump to stdout
+//   --json     <binary>                analysis as one JSON document on stdout
 //
 // Throws std::invalid_argument for a missing or extra argument; the handlers
 // throw for their own failures. main() reports both and exits 1.
@@ -24,7 +26,9 @@ inline void start(int argc, char** argv) {
 	if (command == "--print")
 		printToConsole(argc, argv);
 	else if (argc > 3)
-		throw std::invalid_argument("--dump-hex takes exactly one <binary>");
+		throw std::invalid_argument(command + " takes exactly one <binary>");
+	else if (command == "--json")
+		writeJson(argv[2], std::cout);
 	else
 		outputHex(argv[2]);
 }

@@ -50,6 +50,7 @@ static void printHelp(const char* exe) {
         "  " << exe << " --print <binary> [out...]     disassemble to stdout, and to each\n"
         "                                       additional file given\n"
         "  " << exe << " --dump-hex <binary>           hex dump of <binary>\n"
+        "  " << exe << " --json <binary>               analysis of <binary> as JSON\n"
         "  " << exe << " --help                        this message\n"
         "\n"
         "The binary format (ELF or PE) and its architecture are detected from the\n"
@@ -80,7 +81,7 @@ static int run(int argc, char** argv) {
     // A usage error says how to get help; any other failure just says what failed.
     // Both exit 1.
     try {
-        if (mode == "--print" || mode == "--dump-hex") {
+        if (mode == "--print" || mode == "--dump-hex" || mode == "--json") {
             cli::start(argc, argv);
             return 0;
         }
