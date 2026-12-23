@@ -2,7 +2,6 @@
 #include "gui/session.hpp"
 
 #include <cstdint>
-#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -33,10 +32,16 @@ struct SymbolInfo {
 //
 // The function pass is one linear walk over *every* decoded row, reading each
 // row's flow and target. It takes a Snapshot, which pins the published row
-// count. `stop` lets a superseded scan give up early — it is polled between rows,
-// so cancellation is prompt even mid-binary.
-std::vector<SymbolInfo> collectSymbols(const Snapshot& snapshot,
-                                       const std::stop_token& stop = {});
+// count.
+//
+// Both lists are cut at voidwalk::Session::kMaxSymbols (a hostile or merely huge
+// file has millions), and the flags say so.
+struct SymbolList {
+	std::vector<SymbolInfo> symbols;
+	bool functionsCut = false;
+	bool stringsCut = false;
+};
+SymbolList collectSymbols(const Snapshot& snapshot);
 
 // "entry" for the entry point, else "sub_<VADDR>". The one spelling of a function
 // name, shared by the sidebar and the disassembly's NOTES column.

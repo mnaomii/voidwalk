@@ -1,5 +1,9 @@
 #include "tui/widgets.hpp"
 
+#include "cli/term_safe.hpp"
+
+#include "ftxui/screen/string.hpp"
+
 #include <algorithm>
 #include <cstdio>
 
@@ -9,6 +13,14 @@ using namespace ftxui;
 
 namespace {
 bool continuation(char c) { return (static_cast<unsigned char>(c) & 0xC0) == 0x80; }
+
+// cells[from, to) back to a string. One entry per screen cell, "" being the second
+// half of a wide character.
+std::string join(const std::vector<std::string>& cells, std::size_t from, std::size_t to) {
+	std::string out;
+	for (std::size_t i = from; i < to; ++i) out += cells[i];
+	return out;
+}
 } // namespace
 
 bool LineEdit::handle(const Event& e) {
@@ -40,23 +52,21 @@ Element LineEdit::render(const Theme& t, const std::string& placeholder, bool ac
 	if (!active && value.empty())
 		return fixed(t.ink(clip(placeholder, static_cast<std::size_t>(width), t.g().clip), Role::Ghost), width);
 
-	// Keep the cursor in view: show the tail of a value longer than the field.
-	std::string shown = value;
-	std::size_t cur = cursor;
-	const std::size_t w = static_cast<std::size_t>(std::max(1, width));
-	if (shown.size() >= w) {
-		std::size_t cut = shown.size() - w + 1;
-		if (cur < cut) cut = cur;
-		shown = shown.substr(cut);
-		cur -= cut;
-	}
-	if (!active) return fixed(t.ink(shown, Role::Text), width);
+	// A pasted or completed path can hold anything a file name can.
+	const std::vector<std::string> before = ftxui::Utf8ToGlyphs(cli::termSafe(value.substr(0, cursor)));
+	const std::vector<std::string> rest = ftxui::Utf8ToGlyphs(cli::termSafe(value.substr(cursor)));
 
-	std::size_t end = cur + 1;
-	while (end < shown.size() && continuation(shown[end])) ++end;
-	const std::string at = cur < shown.size() ? shown.substr(cur, end - cur) : " ";
-	const std::string after = cur < shown.size() ? shown.substr(end) : "";
-	return fixed(hbox({ text(shown.substr(0, cur)), text(at) | inverted, text(after) }) | t.fg(Role::Text), width);
+	// Keep the cursor in view: show the tail of a value longer than the field.
+	const std::size_t w = static_cast<std::size_t>(std::max(1, width));
+	std::size_t from = before.size() >= w ? before.size() - w + 1 : 0;
+	while (from < before.size() && before[from].empty()) ++from;
+	const std::string head = join(before, from, before.size());
+	if (!active) return fixed(t.ink(head + join(rest, 0, rest.size()), Role::Text), width);
+
+	std::size_t end = rest.empty() ? 0 : 1;
+	while (end < rest.size() && rest[end].empty()) ++end;
+	const std::string at = rest.empty() ? " " : join(rest, 0, end);
+	return fixed(hbox({ text(head), text(at) | inverted, text(join(rest, end, rest.size())) }) | t.fg(Role::Text), width);
 }
 
 std::string repeat(const char* glyph, int n) {
@@ -66,9 +76,12 @@ std::string repeat(const char* glyph, int n) {
 }
 
 std::string clip(const std::string& s, std::size_t width, const char* clipGlyph) {
-	if (s.size() <= width) return s;
+	const std::vector<std::string> cells = ftxui::Utf8ToGlyphs(s);
+	if (cells.size() <= width) return s;
 	if (width == 0) return {};
-	return s.substr(0, width - 1) + clipGlyph;   // the clip glyph is one cell
+	std::size_t keep = width - 1;   // the clip glyph is one cell
+	if (keep > 0 && cells[keep].empty()) --keep;   // do not halve a wide character
+	return join(cells, 0, keep) + clipGlyph;
 }
 
 std::string hex0x(uint64_t v, int digits) {

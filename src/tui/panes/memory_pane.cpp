@@ -1,4 +1,5 @@
 #include "tui/panes/panes.hpp"
+#include "cli/term_safe.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -11,7 +12,7 @@ namespace {
 
 std::string sectionEntry(const SectionInfo& s) {
 	char buf[96];
-	std::snprintf(buf, sizeof(buf), "%s  (off 0x%llx, %llu bytes)", s.name.c_str(),
+	std::snprintf(buf, sizeof(buf), "%s  (off 0x%llx, %llu bytes)", cli::termSafe(s.name).c_str(),
 	              static_cast<unsigned long long>(s.offset), static_cast<unsigned long long>(s.size));
 	return buf;
 }
@@ -23,6 +24,8 @@ void MemoryPane::sync() {
 	if (gen == gen_) return;
 	gen_ = gen;
 	sections_ = s_.sections();
+	// BSS has no bytes in the file: nothing to jump to.
+	std::erase_if(sections_, [](const SectionInfo& s) { return s.kind == SectionKind::Bss; });
 	chosen_ = -1;
 	picking_ = editing_ = false;
 	at_ = Rows;
@@ -33,12 +36,15 @@ size_t MemoryPane::totalRows() const {
 	return s_.loaded() ? (s_.binarySize() + 15) / 16 : 0;
 }
 
-void MemoryPane::gotoOffset(uint64_t offset) {
+bool MemoryPane::gotoOffset(uint64_t offset) {
 	sync();
-	const size_t rows = totalRows();
-	if (rows == 0) return;
-	cursor_ = static_cast<size_t>(std::min<uint64_t>(offset / 16, rows - 1));
+	if (!s_.loaded() || offset >= s_.binarySize()) {
+		s_.setStatus("Offset " + hex0x(offset, 1) + " is past the end of the file.");
+		return false;
+	}
+	cursor_ = static_cast<size_t>(offset / 16);
 	top_ = cursor_;   // PositionAtTop, as the Qt pane
+	return true;
 }
 
 ScrollState MemoryPane::scroll() const {
@@ -69,13 +75,12 @@ bool MemoryPane::onEvent(const Event& e) {
 		if (e == Event::Escape) { editing_ = false; return true; }
 		if (e == Event::Return) {
 			editing_ = false;
-			std::string v = offset_.value;
-			if (v.rfind("0x", 0) == 0 || v.rfind("0X", 0) == 0) v = v.substr(2);
-			try {
-				size_t used = 0;
-				const uint64_t off = std::stoull(v, &used, 16);
-				if (used == v.size()) gotoOffset(off);   // not hex: ignored, as in Qt
-			} catch (...) {}
+			uint64_t off = 0;
+			if (parseHex(offset_.value, off)) {
+				if (gotoOffset(off)) s_.setStatus("Showing file offset " + hex0x(off, 8));
+			} else if (!offset_.value.empty()) {
+				s_.setStatus("\"" + offset_.value + "\" is not a hex offset.");
+			}
 			return true;
 		}
 		offset_.handle(e);
@@ -137,11 +142,14 @@ Element MemoryPane::render(bool focused) {
 
 	auto stop = [&](Stop s, Element el) { return focused && at_ == s ? el | inverted : el; };
 
+	// The header is about 90 cells with a full-width section name.
+	const int labelW = vp_.cols(120) < 100 ? 20 : 35;
+
 	Elements out;
 	out.push_back(hbox({
 		text(" "), t_.ink("Memory", focused ? Role::Bright : Role::Muted), text("   "),
 		t_.ink("Section:", Role::Text), text(" "),
-		stop(Section, field(t_, hbox({ fixed(t_.ink(clip(label, 34, g.clip), Role::Text), 35), t_.ink(g.drop, Role::Text) }), loaded)) | reflect(sectionBox_),
+		stop(Section, field(t_, hbox({ fixed(t_.ink(clip(label, static_cast<std::size_t>(labelW - 1), g.clip), Role::Text), labelW), t_.ink(g.drop, Role::Text) }), loaded)) | reflect(sectionBox_),
 		text(" "), t_.ink("s", Role::Faint), text("   "),
 		t_.ink("Go to offset:", Role::Text), text(" "),
 		stop(Offset, field(t_, offset_.render(t_, "0x0", editing_, 12), loaded)) | reflect(offsetBox_),

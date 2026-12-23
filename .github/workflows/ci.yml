@@ -1,6 +1,9 @@
 name: ci.yml
 on: [push]
 
+permissions:
+  contents: read
+
 jobs:
   tests:
     name: tests (${{ matrix.os }})
@@ -10,7 +13,34 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4 (v4.4.0)
       - run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DVOIDWALK_BUILD_GUI=OFF -DVOIDWALK_BUILD_TUI=OFF
       - run: cmake --build build --config Release --target voidwalk-tests --parallel
       - run: ctest --test-dir build --build-config Release --output-on-failure
+
+  # The same tests with AddressSanitizer + UBSan, the TUI's included.
+  sanitized:
+    name: tests (ASan + UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4 (v4.4.0)
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DVOIDWALK_SANITIZE=ON -DVOIDWALK_BUILD_GUI=OFF
+      - run: cmake --build build --target voidwalk-tests --parallel
+      - run: ctest --test-dir build --output-on-failure
+
+  # The whole voidwalk binary (core + TUI + GUI) with MSVC. The tests job never
+  # compiles the frontends, and nothing else reads the hand-kept vcxproj.
+  msvc:
+    name: voidwalk (MSVC, TUI + GUI)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4 (v4.4.0)
+      - run: bash scripts/check_vcxproj.sh
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06   # v4.5.0
+        with:
+          # Qt 6.11 moved its download folders and aqtinstall 3.3 cannot find them.
+          version: '6.10.3'
+          arch: win64_msvc2022_64
+          cache: true
+      - run: cmake -B build -DVOIDWALK_BUILD_TESTS=OFF
+      - run: cmake --build build --config Release --target voidwalk --parallel

@@ -100,6 +100,17 @@ class IA_32_Tests : public Tests {
         expect_eq((long long)d.length, 0, "truncated instruction length == 0");
     }
 
+    // B04 / B12 in legacy mode: 62 is EVEX only when the next byte looks like a register
+    // ModRM (mod 11), else BOUND; 8F is XOP whenever ModRM.reg != 0, else POP.
+    void testEvexXopVsLegacy() {
+        len({0x62, 0xf1, 0x7c, 0x48, 0x10, 0x00}, 6, "B04 32-bit EVEX (P0 looks like mod 11)");
+        eq({0x62, 0x00},                 "BOUND EAX, QWORD PTR [EAX]", 2, "B04 62 with a memory ModRM is BOUND");
+        eq({0x8f, 0xe9, 0x78, 0xc1, 0xc8}, "VPHADDBW XMM1, XMM0",     5, "B12 32-bit XOP");
+        eq({0x8f, 0x00},                 "POP DWORD PTR [EAX]",        2, "B12 8f /0 POP");
+        eq({0x0f, 0x20, 0xc0},           "MOV EAX, CR0",               3, "B10 32-bit MOV from CR0");
+        eq({0x0f, 0x24, 0x9e},           "MOV ESI, TR3",               3, "B10 MOV TRn ignores mod too");
+    }
+
     void runAll() {
         running("testTrivial");        testTrivial();
         running("testModRMRegDirect"); testModRMRegDirect();
@@ -109,6 +120,7 @@ class IA_32_Tests : public Tests {
         running("testTwoByte");        testTwoByte();
         running("testX87Length");      testX87Length();
         running("testTruncation");     testTruncation();
+        running("testEvexXopVsLegacy");testEvexXopVsLegacy();
     }
 
 public:

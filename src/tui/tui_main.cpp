@@ -8,12 +8,10 @@
 
 namespace tui {
 
-int start(int argc, char** argv, std::string status,
+int start(const std::string& path, std::string status,
           std::shared_ptr<voidwalk::AddressSpace> space,
           std::shared_ptr<voidwalk::Disassembler> disassembler) {
-	std::string filePath = (argc > 0) ? argv[argc - 1] : std::string();
-
-	Session session(std::move(space), std::move(disassembler), std::move(filePath));
+	Session session(std::move(space), std::move(disassembler), path);
 
 	// The loader's detection message is wrapped in newlines (e.g. "\nELF Binary
 	// detected..\n"); strip them so it fits the one-line status bar.

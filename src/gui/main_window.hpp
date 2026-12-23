@@ -38,28 +38,45 @@ class WelcomeWidget;
 //
 // Action reality check: Open, Recompile, Settings, symbol navigation and the
 // AI-pane toggle are real. The debugger transport (Run/Step/Step Over/Continue/
-// Pause/Reset) does not exist yet, so those actions report "not implemented
-// yet" in the status bar — wired and discoverable, waiting on the engine.
+// Pause/Reset) does not exist yet, so those actions are disabled and their
+// tooltips say so.
+//
+// A file is opened on a worker (Session::beginOpen), so the window never blocks on
+// it: openTimer_ collects the result, Esc or another open cancels it.
 class MainWindow : public QMainWindow {
 	Q_OBJECT
 public:
 	explicit MainWindow(QWidget* parent = nullptr);
 
-	// Loads a binary at startup (e.g. from argv). Safe to call with an empty
-	// path (no-op). Errors surface in the status bar, not a dialog.
+	// Starts loading a binary, replacing the current one once it is parsed. Safe to
+	// call with an empty path (no-op). Errors surface in the status bar, not a dialog.
 	void openPath(const QString& path);
+
+	// The mapped file can no longer be read (voidwalk::FileChanged): drop the binary
+	// and offer to open it again. Safe to call from a paint event, and repeatedly.
+	void fileFailed();
+	// An exception nothing else caught: say so and carry on.
+	void reportError(const QString& what);
 
 protected:
 	// A file dropped anywhere on the window opens it. Only a local regular file is
 	// accepted, so a directory or FIFO never reaches the loader.
 	void dragEnterEvent(QDragEnterEvent* event) override;
 	void dropEvent(QDropEvent* event) override;
+	// Installed on qApp: the mouse's back/forward side buttons are Back/Forward
+	// anywhere in this window, as in a browser.
+	bool eventFilter(QObject* watched, QEvent* event) override;
+	void closeEvent(QCloseEvent* event) override;   // asks about pending edits
+	void changeEvent(QEvent* event) override;       // on activation: changed on disk?
 
 private slots:
 	void onOpen();
+	void onOpenTick();        // collects the open worker's result
+	void onCancelOpen();
+	void onFileFailed();
+	void checkFileOnDisk();
 	void onRecompile();
 	void onSettings();
-	void onDebugStub();       // shared handler for the not-yet-implemented actions
 	void onEditsChanged();
 	void onGotoSubmitted();   // toolbar address field -> disasm_->navigateTo()
 	// Decode poll, every decodeTimer_ interval (100 ms) while a sweep runs.
@@ -82,6 +99,12 @@ private:
 	void refreshAll();
 	void setStatus(const QString& msg);
 	void setCounts();         // status-bar symbol/instruction counters
+	void applySidebar();      // the user's choice, and only once something is loaded
+	void jumpTo(uint64_t vaddr);
+	// True when there are no pending edits or the user agrees to lose them.
+	bool confirmDiscard();
+	// Asks whether to open `path` again, `why` saying what happened to it.
+	void offerReload(const QString& path, const QString& why);
 
 	Session session_;
 	AppSettings settings_;
@@ -111,12 +134,19 @@ private:
 	QAction* recompileAct_ = nullptr;
 	QAction* settingsAct_ = nullptr;
 	QAction* sidebarAct_ = nullptr; // checkable: shows/hides symbolsDock_
+	QAction* backAct_ = nullptr;    // disassembly history, Alt+Left
+	QAction* forwardAct_ = nullptr; // Alt+Right
+	QAction* cancelAct_ = nullptr;  // Esc, enabled only while a file is opening
 
 	QLineEdit* gotoField_ = nullptr;
 	QLabel* countLabel_ = nullptr; // "N instr"
 	QLabel* archLabel_ = nullptr;  // format/arch
 
 	QTimer* decodeTimer_ = nullptr; // drives progressive refresh while decoding
+	QTimer* openTimer_ = nullptr;   // polls the open worker
+	bool fileFailed_ = false;       // fileFailed() already queued for this binary
+	bool toldChanged_ = false;      // "changed on disk" already asked for this binary
+	bool prompting_ = false;        // the reload question is on screen
 };
 
 } // namespace gui

@@ -7,11 +7,15 @@
 #include "gui/panes/registers_pane.hpp"
 #include "gui/panes/stack_pane.hpp"
 #include "gui/panes/symbols_pane.hpp"
+#include "gui/plain_text.hpp"
+#include "gui/symbols.hpp"
 #include "gui/theme/icons.hpp"
 #include "gui/theme/theme_manager.hpp"
 #include "gui/welcome_widget.hpp"
 
 #include <QAction>
+#include <QApplication>
+#include <QCloseEvent>
 #include <QDockWidget>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -21,7 +25,10 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenuBar>
+#include <QMessageBox>
+#include <QPushButton>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QScreen>
 #include <QStackedWidget>
 #include <QStatusBar>
@@ -36,11 +43,14 @@ namespace gui {
 
 namespace {
 
-// The first dropped URL when it is a local regular file, else "".
+// The first dropped URL when it is a local regular file, else "". A network path is
+// refused before it is so much as stat()ed: a drag from a web page can name any server,
+// and Windows would authenticate to it just to answer.
 QString droppedFile(const QMimeData* mime) {
 	const QList<QUrl> urls = mime->urls();
-	if (urls.isEmpty() || !urls.first().isLocalFile()) return {};
+	if (urls.isEmpty() || !urls.first().isLocalFile() || !urls.first().host().isEmpty()) return {};
 	const QString path = urls.first().toLocalFile();
+	if (path.startsWith(QLatin1String("//"))) return {};
 	return QFileInfo(path).isFile() ? path : QString();
 }
 
@@ -69,7 +79,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
 	disasm_ = new DisassemblyPane(this);
 	disasm_->setSession(&session_);
+	session_.onReadFailed = [this] { fileFailed(); };
 	connect(disasm_, &DisassemblyPane::editsChanged, this, &MainWindow::onEditsChanged);
+	connect(disasm_, &DisassemblyPane::branchFollowed, this, [this](uint64_t target, bool call, bool found) {
+		// Only a call target is known to start a function; a jump's is just an address.
+		const QString name = call
+			? QString::fromStdString(functionName(target, session_.entryPoint()))
+			: QStringLiteral("0x%1").arg(target, 8, 16, QLatin1Char('0'));
+		setStatus(found ? tr("Jumped to %1").arg(name) : tr("%1 is not in the decoded code.").arg(name));
+	});
 
 	welcome_ = new WelcomeWidget(this);
 	connect(welcome_, &WelcomeWidget::openRequested, this, &MainWindow::onOpen);
@@ -84,8 +102,17 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 	buildMenus();
 	buildDocks();
 
+	connect(disasm_, &DisassemblyPane::historyChanged, this, [this] {
+		backAct_->setEnabled(disasm_->canGoBack());
+		forwardAct_->setEnabled(disasm_->canGoForward());
+	});
+	qApp->installEventFilter(this);   // mouse side buttons, see eventFilter()
+
 	countLabel_ = new QLabel(this);
+	countLabel_->setObjectName(QStringLiteral("countLabel"));
+	countLabel_->setTextFormat(Qt::PlainText);
 	archLabel_ = new QLabel(this);
+	archLabel_->setTextFormat(Qt::PlainText);
 	archLabel_->setObjectName(QStringLiteral("archLabel"));
 	statusBar()->addPermanentWidget(countLabel_);
 	statusBar()->addPermanentWidget(archLabel_);
@@ -101,6 +128,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 	decodeTimer_ = new QTimer(this);
 	decodeTimer_->setInterval(100);
 	connect(decodeTimer_, &QTimer::timeout, this, &MainWindow::onDecodeTick);
+	openTimer_ = new QTimer(this);
+	openTimer_->setInterval(20);
+	connect(openTimer_, &QTimer::timeout, this, &MainWindow::onOpenTick);
 
 	applyAiVisibility();
 	refreshAll();
@@ -114,25 +144,30 @@ void MainWindow::buildActions() {
 
 	runAct_ = new QAction(Icons::icon(QStringLiteral("run")), tr("&Run"), this);
 	runAct_->setShortcut(Qt::Key_F5);
-	connect(runAct_, &QAction::triggered, this, &MainWindow::onDebugStub);
 
 	stepAct_ = new QAction(Icons::icon(QStringLiteral("step-into")), tr("Step &Into"), this);
 	stepAct_->setShortcut(Qt::Key_F7);
-	connect(stepAct_, &QAction::triggered, this, &MainWindow::onDebugStub);
 
 	stepOverAct_ = new QAction(Icons::icon(QStringLiteral("step-over")), tr("Step &Over"), this);
 	stepOverAct_->setShortcut(Qt::Key_F8);
-	connect(stepOverAct_, &QAction::triggered, this, &MainWindow::onDebugStub);
 
 	continueAct_ = new QAction(Icons::icon(QStringLiteral("continue")), tr("&Continue"), this);
 	continueAct_->setShortcut(Qt::Key_F9);
-	connect(continueAct_, &QAction::triggered, this, &MainWindow::onDebugStub);
 
 	pauseAct_ = new QAction(Icons::icon(QStringLiteral("pause")), tr("&Pause"), this);
-	connect(pauseAct_, &QAction::triggered, this, &MainWindow::onDebugStub);
 
 	resetAct_ = new QAction(Icons::icon(QStringLiteral("reset")), tr("&Reset"), this);
-	connect(resetAct_, &QAction::triggered, this, &MainWindow::onDebugStub);
+
+	// There is no execution engine yet: looking clickable would be a promise.
+	for (QAction* stub : {runAct_, stepAct_, stepOverAct_, continueAct_, pauseAct_, resetAct_}) {
+		stub->setEnabled(false);
+		stub->setToolTip(tr("%1: not implemented yet").arg(stub->text().remove(QLatin1Char('&'))));
+	}
+
+	cancelAct_ = new QAction(tr("Ca&ncel Opening"), this);
+	cancelAct_->setShortcut(Qt::Key_Escape);
+	cancelAct_->setEnabled(false);
+	connect(cancelAct_, &QAction::triggered, this, &MainWindow::onCancelOpen);
 
 	recompileAct_ = new QAction(Icons::icon(QStringLiteral("recompile")), tr("Re&compile"), this);
 	recompileAct_->setToolTip(tr("Reassemble the edited instructions"));
@@ -151,6 +186,17 @@ void MainWindow::buildActions() {
 	sidebarAct_->setChecked(true);
 	sidebarAct_->setShortcut(QKeySequence(QStringLiteral("Ctrl+B")));
 	sidebarAct_->setToolTip(tr("Symbol sidebar — Ctrl+B"));
+
+	// Disassembly history. Enabled by DisassemblyPane::historyChanged.
+	backAct_ = new QAction(tr("&Back"), this);
+	backAct_->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Left));
+	backAct_->setEnabled(false);
+	connect(backAct_, &QAction::triggered, disasm_, &DisassemblyPane::goBack);
+
+	forwardAct_ = new QAction(tr("&Forward"), this);
+	forwardAct_->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Right));
+	forwardAct_->setEnabled(false);
+	connect(forwardAct_, &QAction::triggered, disasm_, &DisassemblyPane::goForward);
 }
 
 void MainWindow::buildToolBar() {
@@ -207,12 +253,14 @@ void MainWindow::buildToolBar() {
 void MainWindow::buildMenus() {
 	auto* file = menuBar()->addMenu(tr("&File"));
 	file->addAction(openAct_);
+	file->addAction(cancelAct_);
 	file->addSeparator();
 	auto* quit = file->addAction(tr("&Quit"));
 	quit->setShortcut(QKeySequence::Quit);
 	connect(quit, &QAction::triggered, this, &QWidget::close);
 
 	auto* debug = menuBar()->addMenu(tr("&Debug"));
+	debug->setToolTipsVisible(true);   // why everything in it is greyed out
 	debug->addAction(runAct_);
 	debug->addAction(stepAct_);
 	debug->addAction(stepOverAct_);
@@ -223,8 +271,11 @@ void MainWindow::buildMenus() {
 	auto* edit = menuBar()->addMenu(tr("&Edit"));
 	edit->addAction(recompileAct_);
 
-	// View menu gets each dock's built-in toggle action after buildDocks().
-	menuBar()->addMenu(tr("&View"));
+	// View menu: history here, each dock's built-in toggle action after buildDocks().
+	auto* view = menuBar()->addMenu(tr("&View"));
+	view->addAction(backAct_);
+	view->addAction(forwardAct_);
+	view->addSeparator();
 
 	auto* tools = menuBar()->addMenu(tr("&Tools"));
 	tools->addAction(settingsAct_);
@@ -243,24 +294,19 @@ void MainWindow::buildDocks() {
 	addDockWidget(Qt::LeftDockWidgetArea, symbolsDock_);
 	resizeDocks({symbolsDock_}, {208}, Qt::Horizontal);
 
-	connect(symbols_, &SymbolsPane::navigateRequested, this, [this](uint64_t vaddr) {
-		disasm_->navigateTo(vaddr);
-		setStatus(tr("Jumped to 0x%1").arg(vaddr, 8, 16, QLatin1Char('0')));
-	});
+	connect(symbols_, &SymbolsPane::navigateRequested, this, &MainWindow::jumpTo);
 	// Strings are data, not code: show them in the memory pane at their file offset.
 	connect(symbols_, &SymbolsPane::memoryRequested, this, [this](uint64_t offset) {
 		memoryDock_->show();
 		memoryDock_->raise();
-		memory_->gotoOffset(offset);
-		setStatus(tr("Showing file offset 0x%1").arg(offset, 8, 16, QLatin1Char('0')));
+		if (memory_->gotoOffset(offset))
+			setStatus(tr("Showing file offset 0x%1").arg(offset, 8, 16, QLatin1Char('0')));
 	});
-	// Two-way binding: the toolbar button drives the dock, closing the dock (or
-	// the View-menu entry) un-checks the button.
-	connect(sidebarAct_, &QAction::toggled, symbolsDock_, &QWidget::setVisible);
-	connect(symbolsDock_, &QDockWidget::visibilityChanged, sidebarAct_, [this](bool visible) {
-		if (sidebarAct_->isChecked() != visible)
-			sidebarAct_->setChecked(visible);
-	});
+	// sidebarAct_ is the user's choice. Closing the dock from Qt's own dock menu
+	// un-checks it too; `triggered` fires only for the user, never for applySidebar()
+	// hiding the dock, which must not overwrite the choice.
+	connect(sidebarAct_, &QAction::toggled, this, &MainWindow::applySidebar);
+	connect(symbolsDock_->toggleViewAction(), &QAction::triggered, sidebarAct_, &QAction::setChecked);
 
 	// --- right: registers / stack / AI, tabbed -------------------------------
 	registers_ = new RegistersPane(this);
@@ -283,6 +329,7 @@ void MainWindow::buildDocks() {
 	memoryDock_->setObjectName(QStringLiteral("MemoryDock"));
 	memoryDock_->setWidget(memory_);
 	addDockWidget(Qt::BottomDockWidgetArea, memoryDock_);
+	connect(memory_, &MemoryPane::message, this, &MainWindow::setStatus);
 
 	chat_ = new AiChatPane(this);
 	chat_->setSession(&session_);
@@ -357,22 +404,41 @@ void MainWindow::applyAiVisibility() {
 
 void MainWindow::openPath(const QString& path) {
 	if (path.isEmpty()) return;
-	if (session_.open(path.toStdString())) {
-		disasm_->clearPendingEdits();
-		recompileAct_->setEnabled(false);
+	session_.beginOpen(path.toStdString());   // cancels an open still under way
+	cancelAct_->setEnabled(true);
+	openTimer_->start();
+	setStatus(tr("Opening %1… (Esc cancels)").arg(path));
+}
+
+void MainWindow::onOpenTick() {
+	if (session_.isOpening()) return;
+	openTimer_->stop();   // first: the question below runs an event loop
+	cancelAct_->setEnabled(false);
+
+	// Asked here, not in openPath(): the old binary stays editable while the new one
+	// parses, and a file that fails to open costs no edits.
+	if (session_.loaded() && !confirmDiscard()) {
+		session_.cancelOpen();
+		setStatus(tr("Kept the current file."));
+		return;
 	}
+	if (!session_.finishOpen()) {
+		setStatus(QString::fromStdString(session_.status()));
+		return;
+	}
+	disasm_->clearPendingEdits();
+	fileFailed_ = toldChanged_ = false;
 
 	// decode() runs on a worker thread. If it is still going, poll it so the pane
 	// fills in progressively and the final rows land on the tick that sees it stop.
-	// If it has ALREADY finished — a small binary decodes in microseconds, often
-	// before we get here — the timer would never start and Session's one open()-time
-	// refresh() ran while ready was still 0, leaving the pane empty. So pull the
+	// If it has ALREADY finished — a small binary decodes in microseconds — pull the
 	// finished result now: observing isDecoding()==false is the acquire that makes
 	// the whole decode visible, so this refresh() sees every row.
 	if (session_.isDecoding()) {
 		decodeTimer_->start();
 	}
 	else {
+		decodeTimer_->stop();
 		session_.refresh();
 		session_.compact();
 	}
@@ -381,13 +447,114 @@ void MainWindow::openPath(const QString& path) {
 	setStatus(QString::fromStdString(session_.status()));
 }
 
+void MainWindow::onCancelOpen() {
+	openTimer_->stop();
+	session_.cancelOpen();
+	cancelAct_->setEnabled(false);
+	setStatus(tr("Open cancelled."));
+}
+
+bool MainWindow::confirmDiscard() {
+	if (const QWidget* focus = QApplication::focusWidget(); focus && disasm_->isAncestorOf(focus))
+		disasm_->commitEditor();   // text still in an open editor is an edit too
+	if (!disasm_->hasPendingEdits()) return true;
+
+	const int count = static_cast<int>(disasm_->pendingEdits().size());
+	QMessageBox box(QMessageBox::Warning, tr("voidwalk"), tr("Discard %n edited instruction(s)?", "", count),
+	                QMessageBox::Discard | QMessageBox::Cancel, this);
+	box.setTextFormat(Qt::PlainText);
+	box.setDefaultButton(QMessageBox::Cancel);
+	return box.exec() == QMessageBox::Discard;
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+	if (!confirmDiscard()) {
+		event->ignore();
+		return;
+	}
+	// The decode, if one is running, is stopped and joined by ~Session.
+	openTimer_->stop();
+	decodeTimer_->stop();
+	session_.cancelOpen();
+	event->accept();
+}
+
+void MainWindow::fileFailed() {
+	if (fileFailed_ || !session_.loaded()) return;
+	fileFailed_ = true;
+	// Queued: this may be inside a paint event, which is no place to tear down models.
+	QMetaObject::invokeMethod(this, &MainWindow::onFileFailed, Qt::QueuedConnection);
+}
+
+void MainWindow::onFileFailed() {
+	// Forget the binary BEFORE asking anything: the dialog's event loop repaints the
+	// window, and every row painted from that mapping would fail again.
+	const QString path = QString::fromStdString(session_.filePath());
+	decodeTimer_->stop();
+	session_.close();
+	disasm_->clearPendingEdits();
+	refreshAll();
+	const QString why = tr("%1 changed on disk while it was open and can no longer be read.").arg(path);
+	setStatus(why);
+	offerReload(path, why);
+}
+
+void MainWindow::changeEvent(QEvent* event) {
+	QMainWindow::changeEvent(event);
+	// Checked when the window comes to the front, not on a timer.
+	if (event->type() == QEvent::ActivationChange && isActiveWindow())
+		QMetaObject::invokeMethod(this, &MainWindow::checkFileOnDisk, Qt::QueuedConnection);
+}
+
+void MainWindow::checkFileOnDisk() {
+	if (prompting_ || toldChanged_ || !session_.loaded() || !session_.changedOnDisk()) return;
+	toldChanged_ = true;
+	const QString path = QString::fromStdString(session_.filePath());
+	const QString why = tr("%1 changed on disk since it was opened: the listing may no longer match it.").arg(path);
+	setStatus(why);
+	offerReload(path, why);
+}
+
+void MainWindow::offerReload(const QString& path, const QString& why) {
+	prompting_ = true;
+	QMessageBox box(QMessageBox::Warning, tr("voidwalk"), visibleText(why), QMessageBox::NoButton, this);
+	box.setTextFormat(Qt::PlainText);
+	const QPushButton* reload = box.addButton(tr("Reload"), QMessageBox::AcceptRole);
+	box.addButton(tr("Not now"), QMessageBox::RejectRole);
+	box.exec();
+	prompting_ = false;
+	if (box.clickedButton() == reload)
+		openPath(path);
+}
+
+void MainWindow::reportError(const QString& what) {
+	setStatus(tr("Error: %1").arg(what));
+}
+
 void MainWindow::dragEnterEvent(QDragEnterEvent* event) {
 	if (!droppedFile(event->mimeData()).isEmpty())
 		event->acceptProposedAction();
 }
 
 void MainWindow::dropEvent(QDropEvent* event) {
-	openPath(droppedFile(event->mimeData()));
+	const QString path = droppedFile(event->mimeData());
+	if (path.isEmpty()) return;
+	event->acceptProposedAction();
+	openPath(path);
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+	// A quick second press of a side button arrives as a double-click.
+	if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick) {
+		const Qt::MouseButton button = static_cast<QMouseEvent*>(event)->button();
+		const auto* widget = qobject_cast<QWidget*>(watched);
+		if ((button == Qt::BackButton || button == Qt::ForwardButton) && widget && widget->window() == this) {
+			if (button == Qt::BackButton) disasm_->goBack();
+			else disasm_->goForward();
+			return true;
+		}
+	}
+	return QMainWindow::eventFilter(watched, event);
 }
 
 void MainWindow::onDecodeTick() {
@@ -400,17 +567,22 @@ void MainWindow::onDecodeTick() {
 		disasm_->refresh();
 		setCounts();
 	} else {
+		decodeTimer_->stop();  // first: a throw below must not repeat every tick
 		session_.compact();
 		refreshAll();          // final tick: everything reflects the completed decode
-		decodeTimer_->stop();
 	}
 }
 
 void MainWindow::onOpen() {
-	const QString path = QFileDialog::getOpenFileName(
-		this, tr("Open binary"), QString(),
-		tr("Executables (*.exe *.dll *.so *.elf *.bin);;All files (*)"));
-	openPath(path);
+	const QString executables = tr("Executables (*.exe *.dll *.so *.so.* *.elf *.bin)");
+	const QString all = tr("All files (*)");
+	// Linux binaries mostly have no extension, so there everything comes first.
+#ifdef Q_OS_WIN
+	const QString filters = executables + QStringLiteral(";;") + all;
+#else
+	const QString filters = all + QStringLiteral(";;") + executables;
+#endif
+	openPath(QFileDialog::getOpenFileName(this, tr("Open binary"), QString(), filters));
 }
 
 void MainWindow::onGotoSubmitted() {
@@ -426,8 +598,16 @@ void MainWindow::onGotoSubmitted() {
 		setStatus(tr("\"%1\" is not a hex address.").arg(raw));
 		return;
 	}
-	disasm_->navigateTo(vaddr);
+	jumpTo(vaddr);
 	gotoField_->clearFocus();
+}
+
+void MainWindow::jumpTo(uint64_t vaddr) {
+	const QString addr = QStringLiteral("0x%1").arg(vaddr, 8, 16, QLatin1Char('0'));
+	if (disasm_->navigateTo(vaddr))
+		setStatus(tr("Jumped to %1").arg(addr));
+	else
+		setStatus(tr("%1 is not in the decoded code.").arg(addr));
 }
 
 void MainWindow::onRecompile() {
@@ -450,12 +630,6 @@ void MainWindow::onSettings() {
 	}
 }
 
-void MainWindow::onDebugStub() {
-	auto* act = qobject_cast<QAction*>(sender());
-	const QString name = act ? act->text().remove(QLatin1Char('&')) : tr("That action");
-	setStatus(tr("%1: not implemented yet — the execution engine is WIP.").arg(name));
-}
-
 void MainWindow::onEditsChanged() {
 	recompileAct_->setEnabled(disasm_->hasPendingEdits());
 }
@@ -465,7 +639,11 @@ void MainWindow::setCounts() {
 		countLabel_->clear();
 		return;
 	}
-	countLabel_->setText(tr("%n instr", "", static_cast<int>(session_.rowCount())));
+	// A stub decoder's rows are runs of raw bytes, not instructions.
+	if (const size_t raw = session_.rawByteCount())
+		countLabel_->setText(tr("%1 bytes (raw)").arg(raw));
+	else
+		countLabel_->setText(tr("%n instr", "", static_cast<int>(session_.rowCount())));
 }
 
 void MainWindow::refreshAll() {
@@ -483,10 +661,9 @@ void MainWindow::refreshAll() {
 	// screen. Both come back on their own when a file opens.
 	const bool loaded = session_.loaded();
 	gotoField_->setEnabled(loaded);
-	if (!loaded && symbolsDock_->isVisible())
-		symbolsDock_->setVisible(false);
-	else if (loaded && sidebarAct_->isChecked())
-		symbolsDock_->setVisible(true);
+	sidebarAct_->setEnabled(loaded);
+	symbolsDock_->toggleViewAction()->setEnabled(loaded);
+	applySidebar();
 
 	setCounts();
 
@@ -494,15 +671,22 @@ void MainWindow::refreshAll() {
 		archLabel_->setText(tr("%1 · %2")
 			.arg(QString::fromStdString(session_.format()),
 			     QString::fromStdString(session_.architecture())));
-		setWindowTitle(tr("voidwalk — %1").arg(QString::fromStdString(session_.filePath())));
+		// "[*]" is Qt's modified-marker placeholder; doubled, it is shown as written.
+		setWindowTitle(tr("voidwalk — %1").arg(visibleText(QString::fromStdString(session_.filePath()))
+			.replace(QStringLiteral("[*]"), QStringLiteral("[*][*]"))));
 	} else {
 		archLabel_->clear();
 		setWindowTitle(tr("voidwalk"));
 	}
 }
 
+void MainWindow::applySidebar() {
+	symbolsDock_->setVisible(session_.loaded() && sidebarAct_->isChecked());
+}
+
+// Paths and error messages end up here, so every one goes through visibleText().
 void MainWindow::setStatus(const QString& msg) {
-	statusBar()->showMessage(msg);
+	statusBar()->showMessage(visibleText(msg));
 }
 
 } // namespace gui

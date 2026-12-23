@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -19,9 +20,10 @@ namespace gui {
 using voidwalk::AddressSpace;
 using voidwalk::Disassembler;
 using voidwalk::Header;
+using voidwalk::SectionInfo;
+using voidwalk::SectionKind;
 using voidwalk::Instruction;
 using voidwalk::Registers_x86_64;
-using voidwalk::Sections;
 
 
 // One row of the raw-bytes fallback shown when a decoder is unimplemented (a byte
@@ -32,17 +34,6 @@ struct DisasmRow {
 	uint64_t vaddr = 0;
 	std::string bytes;
 	std::string text;
-};
-
-// One section the core registered, as the memory pane needs it: a name plus the
-// file offset (where the memory pane seeks) and the size. Handed out by
-// Session::sections() so the pane can offer a jump target per section without
-// touching the Disassembler.
-struct SectionInfo {
-	std::string name;
-	uint64_t offset = 0;
-	uint64_t vaddr = 0;
-	uint64_t size = 0;
 };
 
 // A stable, read-only view of the rows one decode produced — the only thing in
@@ -98,8 +89,24 @@ class Session : public voidwalk::Session {
 public:
 	Session() = default;
 
+	// Forgets the loaded binary, joining its decode. For a file that can no longer be
+	// read: nothing is left that would touch its mapping. A pending open goes on.
+	void close();
 
+	// A view model read hit FileChanged. Reported here rather than thrown through a
+	// paint event; MainWindow sets the handler.
+	std::function<void()> onReadFailed;
+	void readFailed() const { if (onReadFailed) onReadFailed(); }
 
+	// True when the target's instruction set has no decoder, so the rows are raw bytes.
+	bool stubDecoder() const;
+	// Bytes the raw-bytes rows cover; 0 when the rows are real instructions.
+	size_t rawByteCount() const;
+	// True when row i starts at `vaddr` or its bytes cover it.
+	bool rowContains(size_t i, uint64_t vaddr) const;
+
+	// The debugger is what would give the register file values; there is none yet.
+	bool hasRegisterValues() const { return false; }
 
 	// True when the rows are real decoded instructions, false when they are the
 	// raw-bytes fallback (unimplemented arch decoder).
@@ -125,11 +132,6 @@ public:
 	const Registers_x86_64& registers() const;
 	const std::vector<uint64_t>& stack() const;
 
-
-	// The sections the core populated (.text/.data/.rodata/.bss), in file order,
-	// for the memory pane's section-jump list. Empty when not loaded; unpopulated
-	// sections (all-zero) are dropped so the pane offers no dead targets.
-	std::vector<SectionInfo> sections() const;
 
 	// "Recompile" seam. `edits` pairs a row index (into rowCount()) with the new
 	// instruction text typed into the pane. The assembler backend does not

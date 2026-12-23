@@ -4,10 +4,13 @@
 
 #include <QAbstractItemView>
 #include <QApplication>
+#include <QFontInfo>
+#include <QFontMetrics>
 #include <QHelpEvent>
 #include <QPainter>
 #include <QRegularExpression>
 #include <QSet>
+#include <QTextDocument>
 #include <QToolTip>
 #include <algorithm>
 
@@ -87,6 +90,34 @@ bool DisasmDelegate::isBreakpoint(int row) const {
 	return std::find(breakpoints_.begin(), breakpoints_.end(), row) != breakpoints_.end();
 }
 
+const DisasmDelegate::Metrics& DisasmDelegate::metrics(const QFont& font) const {
+	if (metrics_.ellipsisWidth == 0 || font != metrics_.font) {
+		const QFontMetricsF fm(font);
+		laidOut_.clear();   // laid out for the old font
+		metrics_.font = font;
+		metrics_.charWidth = QFontInfo(font).fixedPitch() ? fm.horizontalAdvance(QLatin1Char('0')) : 0;
+		metrics_.ascent = fm.ascent();
+		metrics_.descent = fm.descent();
+		metrics_.ellipsisWidth = fm.horizontalAdvance(ellipsis());
+	}
+	return metrics_;
+}
+
+qreal DisasmDelegate::advance(const QString& text, const QFont& font) const {
+	const qreal charWidth = metrics(font).charWidth;
+	return charWidth > 0 ? text.size() * charWidth : QFontMetricsF(font).horizontalAdvance(text);
+}
+
+void DisasmDelegate::drawLaidOut(QPainter* painter, const QPointF& topLeft, const QString& text) const {
+	QStaticText* laidOut = laidOut_.object(text);
+	if (!laidOut) {
+		laidOut = new QStaticText(text);
+		laidOut->setTextFormat(Qt::PlainText);   // never guess at rich text in operands
+		laidOut_.insert(text, laidOut);          // cost 1 of 4096: stays valid for this draw
+	}
+	painter->drawStaticText(topLeft, *laidOut);
+}
+
 std::vector<DisasmDelegate::Token> DisasmDelegate::tokenize(const QString& text, bool branch) const {
 	std::vector<Token> out;
 	bool mnemonicSeen = false;
@@ -141,39 +172,48 @@ std::vector<DisasmDelegate::Token> DisasmDelegate::tokenize(const QString& text,
 
 void DisasmDelegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
                            const QModelIndex& index) const {
-	QStyleOptionViewItem opt = option;
-	initStyleOption(&opt, index);
-
 	const int row = index.row();
 	const int column = index.column();
 	const bool isCurrent = row == currentRow_;
+	const bool selected = option.state & QStyle::State_Selected;
 
-	// Background (selection, hover) via the style, text by hand.
-	const QString text = opt.text;
-	opt.text.clear();
-	const QWidget* widget = option.widget;
-	QStyle* style = widget ? widget->style() : QApplication::style();
-	style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, widget);
-
-	const bool selected = opt.state & QStyle::State_Selected;
+	// Background (selection, hover, focus) via the style, text by hand. The style is
+	// asked only where it draws something: on a plain cell CE_ItemViewItem paints
+	// nothing over the viewport's Base, yet through the stylesheet it cost as much
+	// as drawing the text. At a fractional scale factor (125%) Qt repaints every
+	// visible row on each scroll step, so per-cell cost is what scrolling feels.
+	if (option.state & (QStyle::State_Selected | QStyle::State_MouseOver | QStyle::State_HasFocus)) {
+		QStyleOptionViewItem opt = option;
+		initStyleOption(&opt, index);
+		opt.text.clear();
+		const QWidget* widget = option.widget;
+		QStyle* style = widget ? widget->style() : QApplication::style();
+		style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, widget);
+	}
 
 	// Execution band: painted over the style's background so it survives whether
 	// or not the row is also selected.
 	if (isCurrent && !selected)
-		painter->fillRect(opt.rect, theme_.accentBg);
+		painter->fillRect(option.rect, theme_.accentBg);
+
+	// No FontRole, so the option's font is the cell's font.
+	const QFont& font = option.font;
+	const QString text = column == DisassemblyPane::ColGutter
+		? QString() : index.data(Qt::DisplayRole).toString();
+	if (column == DisassemblyPane::ColNotes && text.isEmpty()) return;   // most rows
 
 	painter->save();
 	painter->setRenderHint(QPainter::TextAntialiasing, true);
 	painter->setRenderHint(QPainter::Antialiasing, true);
-	painter->setFont(opt.font);
+	painter->setFont(font);
 
 	if (column == DisassemblyPane::ColGutter) {
 		if (isCurrent) {
 			// 2px rule at the left edge + a small triangle: the rule is what the
 			// eye catches while scrolling, the triangle is what confirms it.
-			painter->fillRect(QRect(opt.rect.left(), opt.rect.top(), 2, opt.rect.height()),
+			painter->fillRect(QRect(option.rect.left(), option.rect.top(), 2, option.rect.height()),
 			                  theme_.accent);
-			const QPointF c = QPointF(opt.rect.center()) + QPointF(1.5, 0.5);
+			const QPointF c = QPointF(option.rect.center()) + QPointF(1.5, 0.5);
 			const QPolygonF tri({QPointF(c.x() - 3, c.y() - 4),
 			                     QPointF(c.x() + 4, c.y()),
 			                     QPointF(c.x() - 3, c.y() + 4)});
@@ -184,74 +224,83 @@ void DisasmDelegate::paint(QPainter* painter, const QStyleOptionViewItem& option
 		else if (isBreakpoint(row)) {
 			painter->setBrush(theme_.breakpoint);
 			painter->setPen(Qt::NoPen);
-			painter->drawEllipse(QPointF(opt.rect.center()) + QPointF(0.5, 0.5), 3.5, 3.5);
+			painter->drawEllipse(QPointF(option.rect.center()) + QPointF(0.5, 0.5), 3.5, 3.5);
 		}
 		painter->restore();
 		return;
 	}
 
-	const QRect r = opt.rect.adjusted(kCellPadLeft, 0, -kCellPadRight, 0);
+	const QRect r = option.rect.adjusted(kCellPadLeft, 0, -kCellPadRight, 0);
 
 	if (column == DisassemblyPane::ColAddress || column == DisassemblyPane::ColBytes) {
 		const QColor base = column == DisassemblyPane::ColAddress ? theme_.textDim : theme_.textFaint;
 		painter->setPen(selected || isCurrent ? theme_.accentText : base);
 		// Elide rather than let drawText clip at the rect edge: a half-drawn hex
 		// digit reads as data, an ellipsis reads as "there is more here" — and
-		// helpEvent() then offers the rest on hover.
-		const QFontMetrics fm(opt.font);
-		painter->drawText(r, Qt::AlignLeft | Qt::AlignVCenter,
-		                  fm.elidedText(text, Qt::ElideRight, r.width()));
+		// helpEvent() then offers the rest on hover. Only when it does not fit:
+		// elidedText lays the string out, the same work drawing it does.
+		if (advance(text, font) <= r.width()) {
+			const Metrics& m = metrics(font);
+			drawLaidOut(painter, QPointF(r.left(), r.top() + (r.height() - m.ascent - m.descent) / 2.0), text);
+		}
+		else {
+			painter->drawText(r, Qt::AlignLeft | Qt::AlignVCenter,
+			                  QFontMetrics(font).elidedText(text, Qt::ElideRight, r.width()));
+		}
 	}
 	else if (column == DisassemblyPane::ColNotes) {
 		painter->setPen(selected || isCurrent ? theme_.accent : theme_.textGhost);
-		const QRect notesRect = opt.rect.adjusted(0, 0, -12, 0);
-		const QFontMetrics fm(opt.font);
+		const QRect notesRect = option.rect.adjusted(0, 0, -12, 0);
 		// Right-aligned, so the front of the name is what has to go.
 		painter->drawText(notesRect, Qt::AlignRight | Qt::AlignVCenter,
-		                  fm.elidedText(text, Qt::ElideLeft, notesRect.width()));
+		                  advance(text, font) <= notesRect.width()
+		                      ? text : QFontMetrics(font).elidedText(text, Qt::ElideLeft, notesRect.width()));
 	}
 	else {
 		// Tokens are drawn one at a time, so the pen advances by hand. Keep the
 		// advance in qreal and draw on a baseline: rounding each token to whole
 		// pixels (QFontMetrics/QRect) accumulates across a line and shows up as
 		// uneven letter spacing.
-		const QFontMetricsF fm(opt.font);
-		const qreal baseline = r.top() + (r.height() + fm.ascent() - fm.descent()) / 2.0;
+		const Metrics& m = metrics(font);
+		const qreal baseline = r.top() + (r.height() + m.ascent - m.descent) / 2.0;
 		painter->setClipRect(r);
 
 		// Elide by hand: QFontMetrics::elidedText works on a whole string, and this
 		// column is painted token by token so each can carry its own color. Reserve
 		// the ellipsis's width up front so it lands inside the cell rather than
 		// being the thing that gets clipped.
-		const bool overflows = fm.horizontalAdvance(text) > r.width();
-		const qreal limit = overflows ? r.right() - fm.horizontalAdvance(ellipsis())
-		                              : static_cast<qreal>(r.right());
+		const bool overflows = advance(text, font) > r.width();
+		const qreal limit = overflows ? r.right() - m.ellipsisWidth : static_cast<qreal>(r.right());
 		qreal x = r.left();
 		const bool branch = index.data(DisassemblyPane::FlowRole).toInt()
 			!= static_cast<int>(voidwalk::Instruction::Flow::None);
 		for (const Token& tok : tokenize(text, branch)) {
 			if (x >= limit) break;
 			QString piece = tok.text;
-			qreal advance = fm.horizontalAdvance(piece);
-			if (x + advance > limit) {
+			qreal width = advance(piece, font);
+			if (x + width > limit) {
 				// Trim this token to whole characters instead of drawing half of one.
 				int fits = 0;
 				qreal used = 0;
 				while (fits < piece.size()) {
-					const qreal charWidth = fm.horizontalAdvance(piece.at(fits));
+					const qreal charWidth = advance(QString(piece.at(fits)), font);
 					if (x + used + charWidth > limit) break;
 					used += charWidth;
 					++fits;
 				}
 				piece.truncate(fits);
-				advance = used;
+				width = used;
 			}
-			// On the current row every token flattens to bright text: the band
-			// already carries the emphasis, and keeping the syntax colors on top
-			// of accentBg turned the one row you care about into the noisiest.
-			painter->setPen(selected || isCurrent ? theme_.textBright : tok.color);
-			painter->drawText(QPointF(x, baseline), piece);
-			x += advance;
+			// A run of spaces (the mnemonic's padding) draws nothing: just move the pen.
+			const bool blank = std::all_of(piece.begin(), piece.end(), [](QChar c) { return c.isSpace(); });
+			if (!blank) {
+				// On the current row every token flattens to bright text: the band
+				// already carries the emphasis, and keeping the syntax colors on top
+				// of accentBg turned the one row you care about into the noisiest.
+				painter->setPen(selected || isCurrent ? theme_.textBright : tok.color);
+				drawLaidOut(painter, QPointF(x, baseline - m.ascent), piece);
+			}
+			x += width;
 			if (piece.size() != tok.text.size()) break; // this token was the cut point
 		}
 		if (overflows) {
@@ -275,7 +324,7 @@ bool DisasmDelegate::helpEvent(QHelpEvent* event, QAbstractItemView* view,
 		- (index.column() == DisassemblyPane::ColNotes ? 12 : kCellPadLeft + kCellPadRight);
 	const QFontMetrics fm(option.font);
 	if (!text.isEmpty() && fm.horizontalAdvance(text) > available) {
-		QToolTip::showText(event->globalPos(), text, view);
+		QToolTip::showText(event->globalPos(), Qt::convertFromPlainText(text), view);
 		return true;
 	}
 	// It fits, so there is nothing a tooltip could add. Consume the event rather

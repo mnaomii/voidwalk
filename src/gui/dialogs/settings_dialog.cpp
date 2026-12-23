@@ -10,7 +10,42 @@
 #include <QSpinBox>
 #include <QVBoxLayout>
 
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <wincrypt.h>
+#pragma comment(lib, "crypt32.lib")
+#endif
+
 namespace gui {
+
+#ifdef Q_OS_WIN
+QByteArray protectSecret(const QString& secret) {
+	QByteArray plain = secret.toUtf8();
+	DATA_BLOB in{static_cast<DWORD>(plain.size()), reinterpret_cast<BYTE*>(plain.data())};
+	DATA_BLOB out{};
+	QByteArray blob;
+	if (CryptProtectData(&in, L"voidwalk API key", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) {
+		blob = QByteArray(reinterpret_cast<const char*>(out.pbData), static_cast<qsizetype>(out.cbData));
+		LocalFree(out.pbData);
+	}
+	SecureZeroMemory(plain.data(), static_cast<SIZE_T>(plain.size()));
+	return blob;
+}
+
+bool unprotectSecret(const QByteArray& blob, QString* secret) {
+	DATA_BLOB in{static_cast<DWORD>(blob.size()), reinterpret_cast<BYTE*>(const_cast<char*>(blob.constData()))};
+	DATA_BLOB out{};
+	if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out))
+		return false;
+	*secret = QString::fromUtf8(reinterpret_cast<const char*>(out.pbData), static_cast<qsizetype>(out.cbData));
+	SecureZeroMemory(out.pbData, out.cbData);
+	LocalFree(out.pbData);
+	return true;
+}
+#endif
 
 SettingsDialog::SettingsDialog(const AppSettings& current, QWidget* parent)
 	: QDialog(parent) {
@@ -33,6 +68,7 @@ SettingsDialog::SettingsDialog(const AppSettings& current, QWidget* parent)
 	form->addRow(aiEnabled_);
 
 	keyFromEnv_ = current.aiKeyFromEnv;
+	keyUnreadable_ = current.aiKeyUnreadable;
 	envKey_ = current.aiApiKey;
 
 	apiKey_ = new QLineEdit(keyFromEnv_ ? QString() : current.aiApiKey, aiGroup);
@@ -56,8 +92,9 @@ SettingsDialog::SettingsDialog(const AppSettings& current, QWidget* parent)
 	} else {
 		const QString store = AppSettings::storeLocation();
 		keyNote->setText(store.isEmpty()
-			? tr("Saved in plain text in the registry under HKCU, and dropped while the "
-			     "pane is disabled. Set %1 in the environment instead to keep it off disk.")
+			? tr("Saved in the registry under HKCU, encrypted for your Windows account, and "
+			     "dropped while the pane is disabled. Set %1 in the environment instead to "
+			     "keep it off disk.")
 				.arg(QLatin1String(AppSettings::kApiKeyEnvVar))
 			: tr("Saved in plain text in %1 (owner-readable only), and dropped while the "
 			     "pane is disabled. Set %2 in the environment instead to keep it off disk.")
@@ -98,13 +135,25 @@ SettingsDialog::SettingsDialog(const AppSettings& current, QWidget* parent)
 
 	auto* buttons = new QDialogButtonBox(
 		QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
-	connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+	auto* problem = new QLabel(tr("The endpoint must be an https:// address (http:// only for localhost)."), this);
+	problem->setObjectName(QStringLiteral("endpointProblem"));
+	problem->setWordWrap(true);
+	problem->setVisible(false);
+	connect(buttons, &QDialogButtonBox::accepted, this, [this, problem] {
+		if (aiEnabled_->isChecked() && !AppSettings::endpointAllowed(endpoint_->text().trimmed())) {
+			problem->setVisible(true);
+			endpoint_->setFocus();
+			return;
+		}
+		accept();
+	});
 	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
 	auto* layout = new QVBoxLayout(this);
 	layout->addWidget(uiGroup);
 	layout->addWidget(aiGroup);
 	layout->addWidget(note);
+	layout->addWidget(problem);
 	layout->addStretch();
 	layout->addWidget(buttons);
 }
@@ -116,9 +165,10 @@ AppSettings SettingsDialog::settings() const {
 	// Carry the environment key straight through: the field was never populated
 	// with it, so reading the widget back would silently blank the key.
 	s.aiKeyFromEnv = keyFromEnv_;
+	s.aiKeyUnreadable = keyUnreadable_;
 	s.aiApiKey = keyFromEnv_ ? envKey_ : apiKey_->text();
-	s.aiModel = model_->text();
-	s.aiEndpoint = endpoint_->text();
+	s.aiModel = model_->text().trimmed();
+	s.aiEndpoint = endpoint_->text().trimmed();
 	s.aiContextLines = contextLines_->value();
 	return s;
 }

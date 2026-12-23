@@ -11,7 +11,12 @@ public:
     uint64_t decodeLine(AddressSpace& contents,
                         uint64_t fileOffset,
                         uint64_t vaddr,
-                        InstructionStore& decodedInstructions) override;
+                        Row& row) override;
+
+    // Always throws std::runtime_error("Not implemented yet.").
+    std::string decodeLineString(AddressSpace& contents,
+                                 uint64_t fileOffset,
+                                 uint64_t vaddr) override;
 };
 
 } // namespace voidwalk

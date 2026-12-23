@@ -4,8 +4,11 @@
 
 #include "address_space.hpp"
 
+#include <cerrno>
 #include <cstdio>
-#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <system_error>
 
 namespace cli {
 
@@ -13,15 +16,20 @@ namespace cli {
 using voidwalk::AddressSpace;
 
 
-// Writes `filename` to stdout as a hex dump: an 8-digit file offset, 16
+// Writes `filename` to `out` as a hex dump: an 8-digit file offset, 16
 // space-separated bytes and their ASCII per line, the last line padded to align.
 //
-// Throws std::length_error if the file cannot be mapped (from AddressSpace).
-// Streams straight from the mapping, one formatted line at a time, so a large
-// file prints progressively rather than all at once.
-inline void outputHex(const char* filename) {
-    AddressSpace file{std::string(filename)};
+// Throws std::length_error if the file cannot be mapped (from AddressSpace) and
+// std::runtime_error if `out` cannot be written. Streams straight from the mapping,
+// one formatted line at a time, so a large file prints progressively rather than
+// all at once.
+inline void outputHex(const std::string& filename, std::FILE* out = stdout) {
+    AddressSpace file{filename};
     static constexpr char kHex[] = "0123456789abcdef";
+
+    auto failed = [] {
+        return std::runtime_error("cannot write the hex dump: " + std::generic_category().message(errno));
+    };
 
     const size_t size = file.size();
     for (size_t off = 0; off < size; off += 16) {
@@ -42,8 +50,11 @@ inline void outputHex(const char* filename) {
             line[n++] = ' ';
         }
         n += std::snprintf(line + n, sizeof(line) - n, " |%s|\n", ascii);
-        std::cout.write(line, n);
+        errno = 0;
+        if (std::fwrite(line, 1, static_cast<size_t>(n), out) != static_cast<size_t>(n)) throw failed();
     }
+    errno = 0;
+    if (std::fflush(out) != 0) throw failed();
 }
 
 } // namespace cli

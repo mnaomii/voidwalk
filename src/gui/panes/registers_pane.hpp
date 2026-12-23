@@ -3,6 +3,7 @@
 
 #include <QWidget>
 
+class QLabel;
 class QTreeWidget;
 
 namespace gui {
@@ -32,6 +33,7 @@ public slots:
 private:
 	Session* session_ = nullptr;
 	QTreeWidget* tree_ = nullptr;
+	QLabel* placeholder_ = nullptr;
 };
 
 } // namespace gui

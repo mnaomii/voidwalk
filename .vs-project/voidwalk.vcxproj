@@ -82,7 +82,7 @@
       <SDLCheck>true</SDLCheck>
       <!-- Both frontends compiled in; _CONSOLE + the Console subsystem below keep
            the TUI/test output visible (gui_main.cpp FreeConsole()s in gui mode). -->
-      <PreprocessorDefinitions>_DEBUG;_CONSOLE;VOIDWALK_WITH_TUI;VOIDWALK_WITH_GUI;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_DEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;VOIDWALK_VERSION="0.1.0";VOIDWALK_WITH_TUI;VOIDWALK_WITH_GUI;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <AdditionalIncludeDirectories>$(ProjectDir)..\src;$(ProjectDir)..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
@@ -102,7 +102,7 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>NDEBUG;_CONSOLE;VOIDWALK_WITH_TUI;VOIDWALK_WITH_GUI;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NDEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;VOIDWALK_VERSION="0.1.0";VOIDWALK_WITH_TUI;VOIDWALK_WITH_GUI;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <AdditionalIncludeDirectories>$(ProjectDir)..\src;$(ProjectDir)..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
@@ -136,9 +136,13 @@
     <QtRcc Include="..\src\gui\rsrc\mainWindow.qrc" />
   </ItemGroup>
   <ItemGroup>
+    <Manifest Include="..\src\app.manifest" />
     <ResourceCompile Include="..\src\app.rc" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\src\cli\tee_buffer.hpp" />
+    <ClInclude Include="..\src\cli\term_safe.hpp" />
+    <ClInclude Include="..\src\tui\completion.hpp" />
     <ClInclude Include="..\src\address_space.hpp" />
     <ClInclude Include="..\src\analysis_session.hpp" />
     <ClInclude Include="..\src\arch\aarch64\aarch64_decoder.hpp" />
@@ -157,6 +161,7 @@
     <ClInclude Include="..\src\chunk_store.hpp" />
     <ClInclude Include="..\src\cli\console.hpp" />
     <ClInclude Include="..\src\cli\hex_reader.hpp" />
+    <ClInclude Include="..\src\cli\json_output.hpp" />
     <ClInclude Include="..\src\cli\print_to_console.hpp" />
     <ClInclude Include="..\src\disassembler\disassembler.hpp" />
     <ClInclude Include="..\src\disassembler\format\detect.hpp" />
@@ -165,18 +170,24 @@
     <ClInclude Include="..\src\disassembler\format\pe\pe_disassembler.hpp" />
     <ClInclude Include="..\src\disassembler\format\pe\pe_sections.hpp" />
     <ClInclude Include="..\src\disassembler\format\section.hpp" />
+    <ClInclude Include="..\src\disassembler\format\section_list.hpp" />
     <ClInclude Include="..\src\gui\dialogs\settings.hpp" />
     <ClInclude Include="..\src\gui\gui_main.hpp" />
+    <ClInclude Include="..\src\gui\plain_text.hpp" />
     <ClInclude Include="..\src\gui\panes\column_fit.hpp" />
     <ClInclude Include="..\src\gui\session.hpp" />
     <ClInclude Include="..\src\gui\symbols.hpp" />
     <ClInclude Include="..\src\gui\theme\icons.hpp" />
     <ClInclude Include="..\src\gui\theme\theme.hpp" />
     <ClInclude Include="..\src\gui\theme\theme_manager.hpp" />
+    <ClInclude Include="..\src\machine_info.h" />
+    <ClInclude Include="..\src\machine_info.hpp" />
     <ClInclude Include="..\src\tui\panes\panes.hpp" />
     <ClInclude Include="..\src\tui\session.hpp" />
     <ClInclude Include="..\src\tui\tui_main.hpp" />
     <ClInclude Include="..\src\tui\ui.hpp" />
+    <ClInclude Include="..\src\tui\widgets.hpp" />
+    <ClInclude Include="..\src\tui\syntax.hpp" />
   </ItemGroup>
   <ItemGroup>
     <!-- core / entry -->
@@ -199,7 +210,10 @@
     <ClCompile Include="..\src\tui\panes\stack_pane.cpp" />
     <ClCompile Include="..\src\tui\tui_main.cpp" />
     <ClCompile Include="..\src\tui\ui.cpp" />
-    <!-- GUI. session.cpp and the four panes share base names with the TUI ones,
+    <ClCompile Include="..\src\tui\widgets.cpp" />
+    <ClCompile Include="..\src\tui\syntax.cpp" />
+    <ClCompile Include="..\src\tui\panes\symbols_pane.cpp" />
+    <!-- GUI. session.cpp and the five panes share base names with the TUI ones,
          so their .obj would clobber the TUI ones in $(IntDir). Route every GUI
          object into an $(IntDir)GUI\ subdir. -->
     <ClCompile Include="..\src\gui\gui_main.cpp">

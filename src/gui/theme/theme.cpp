@@ -1,38 +1,14 @@
 #include "gui/theme/theme.hpp"
 
-#include <QFontDatabase>
 #include <QStringList>
 
 namespace gui {
 
-namespace {
-// Set by registerBundledFonts() to the family name Qt reports for the bundled
-// TTF, so monoFont() asks for the exact family rather than guessing the name.
-QString g_bundledMono;
-} // namespace
-
-void registerBundledFonts() {
-	static const QStringList files = {
-		QStringLiteral(":/fonts/JetBrainsMono-Regular.ttf"),
-		QStringLiteral(":/fonts/JetBrainsMono-Medium.ttf"),
-		QStringLiteral(":/fonts/JetBrainsMono-Bold.ttf"),
-	};
-	for (const QString& path : files) {
-		const int id = QFontDatabase::addApplicationFont(path);
-		if (id < 0) continue; // resource missing — host fonts still cover us
-		const QStringList families = QFontDatabase::applicationFontFamilies(id);
-		if (!families.isEmpty() && g_bundledMono.isEmpty())
-			g_bundledMono = families.first();
-	}
-}
-
 QFont monoFont() {
 	QFont f;
 	QStringList families;
-	if (!g_bundledMono.isEmpty())
-		families << g_bundledMono;      // bundled JetBrains Mono — the design target
 	families
-		<< QStringLiteral("JetBrains Mono")   // host install, if the user has one
+		<< QStringLiteral("JetBrains Mono")   // the design target, if installed
 		<< QStringLiteral("Cascadia Mono")    // Windows 11 / VS
 		<< QStringLiteral("SF Mono")          // macOS
 		<< QStringLiteral("Menlo")            // macOS fallback

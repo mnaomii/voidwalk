@@ -24,11 +24,16 @@ inline void start(int argc, char** argv) {
 	if (argc <= 2) throw std::invalid_argument(command + " needs a <binary>");
 
 	if (command == "--print")
-		printToConsole(argc, argv);
+		printToConsole(argv[2], { argv + 3, argv + argc });
 	else if (argc > 3)
 		throw std::invalid_argument(command + " takes exactly one <binary>");
-	else if (command == "--json")
-		writeJson(argv[2], std::cout);
+	else if (command == "--json") {
+		TeeBuffer tee;   // std::cout is slow on Windows
+		tee.add(stdout, "standard output");
+		std::ostream out(&tee);
+		writeJson(argv[2], out, tee.stopToken());
+		tee.finish();
+	}
 	else
 		outputHex(argv[2]);
 }

@@ -8,17 +8,9 @@ namespace gui {
 
 // The font every code-like pane uses (disassembly, memory, registers, stack,
 // symbols). Prefers a real programming mono with a tall x-height and
-// unambiguous 0/O/1/l; the bundled JetBrains Mono (:/fonts, registered by
-// registerBundledFonts()) guarantees the same rendering on every host instead
-// of falling through to Courier New on Windows. Size is left at the application
+// unambiguous 0/O/1/l, from the host's fonts. Size is left at the application
 // default so it still scales with DPI.
 QFont monoFont();
-
-// Registers the fonts under :/fonts with the application font database. Call
-// once from main() BEFORE the first widget is constructed; monoFont() asks for
-// the bundled family first and only falls back to host fonts if this was never
-// called (or the resource is missing).
-void registerBundledFonts();
 
 // Color definition for one theme ("quiet chrome + symbols", dark + light).
 // Every color the QSS template, the palette, the icons, the symbol sidebar and

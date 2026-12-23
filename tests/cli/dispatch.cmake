@@ -1,0 +1,31 @@
+# Exit codes and messages of the built voidwalk (GUI off).
+#   cmake -DVOIDWALK=<exe> -DWORK=<dir> -P dispatch.cmake
+set(dir "${WORK}/dispatch-ţest")
+file(MAKE_DIRECTORY "${dir}")
+file(WRITE "${dir}/notes.txt" "not a binary\n")
+file(WRITE "${dir}/ţest_Ž.bin" "hello")
+
+# check(<exit code> <regex for stdout+stderr> <args>...)
+function(check code pattern)
+    execute_process(COMMAND "${VOIDWALK}" ${ARGN}
+        RESULT_VARIABLE got OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 60)
+    if(NOT got STREQUAL code OR NOT "${out}${err}" MATCHES "${pattern}")
+        message(SEND_ERROR "voidwalk ${ARGN}: exit ${got} (wanted ${code} and '${pattern}')\n${out}${err}")
+    endif()
+endfunction()
+
+check(0 "--gui \\[binary\\]" --help)
+check(1 "GUI is not built")
+check(1 "GUI is not built" --gui)
+check(1 "takes at most one" --gui a b)
+check(1 "takes at most one" --tui a b)
+check(1 "expected a single" a b)
+check(1 "unknown option" --nope)
+check(1 "needs a <binary>" --print)
+check(1 "exactly one" --dump-hex a b)
+check(1 "Not an ELF or PE" --print "${dir}/notes.txt" "${dir}/out.asm")
+if(EXISTS "${dir}/out.asm")
+    message(SEND_ERROR "--print created an output for an input it refused")
+endif()
+check(0 "68 65 6c 6c 6f" --dump-hex "${dir}/ţest_Ž.bin")
+check(1 "Not an ELF or PE" --print "${dir}/ţest_Ž.bin")

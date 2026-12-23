@@ -1,7 +1,7 @@
 #include "tui/syntax.hpp"
 
 #include <cctype>
-#include <regex>
+#include <string_view>
 #include <unordered_set>
 
 namespace tui {
@@ -24,8 +24,27 @@ bool isRegister(const std::string& w) {
 		"spl", "bpl", "sil", "dil",
 		"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "rip", "st",
 	};
-	static const std::regex numbered("^(r(8|9|1[0-5])[dwb]?|[xy]?mm([0-9]|1[0-5]))$");
-	return regs.count(w) != 0 || std::regex_match(w, numbered);
+	if (regs.count(w) != 0) return true;
+
+	// r8-r15 (and r8d/r8w/r8b), mm0-mm15, xmm0-xmm15, ymm0-ymm15. By hand: a
+	// std::regex here ran for every word of every row on every frame.
+	std::string_view n = w;
+	auto index = [](std::string_view d, int lo) {
+		if (d.empty() || d.size() > 2 || (d.size() == 2 && d[0] == '0')) return false;
+		int v = 0;
+		for (char c : d) {
+			if (c < '0' || c > '9') return false;
+			v = v * 10 + (c - '0');
+		}
+		return v >= lo && v <= 15;
+	};
+	if (n.starts_with('r')) {
+		n.remove_prefix(1);
+		if (n.ends_with('d') || n.ends_with('w') || n.ends_with('b')) n.remove_suffix(1);
+		return index(n, 8);
+	}
+	if (n.starts_with('x') || n.starts_with('y')) n.remove_prefix(1);
+	return n.starts_with("mm") && index(n.substr(2), 0);
 }
 
 bool isImmediate(const std::string& w) {

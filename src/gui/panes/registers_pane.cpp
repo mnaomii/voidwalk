@@ -6,6 +6,7 @@
 #include <QAbstractItemView>
 #include <QFontMetrics>
 #include <QHeaderView>
+#include <QLabel>
 #include <QSet>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
@@ -42,12 +43,23 @@ RegistersPane::RegistersPane(QWidget* parent) : QWidget(parent) {
 	tree_->header()->resizeSection(
 		0, tree_->indentation() + mono.horizontalAdvance(QStringLiteral("Register")) + kCellPadding);
 
+	placeholder_ = new QLabel(tr("No register values: the debugger is not implemented yet."), this);
+	placeholder_->setWordWrap(true);
+	placeholder_->setAlignment(Qt::AlignCenter);
+
 	auto* layout = new QVBoxLayout(this);
+	layout->addWidget(placeholder_);
 	layout->addWidget(tree_);
 }
 
 void RegistersPane::refresh() {
 	if (!session_) return;
+
+	// Without a debugger every value would be a made-up zero.
+	const bool known = session_->hasRegisterValues();
+	placeholder_->setVisible(!known);
+	tree_->setVisible(known);
+	if (!known) return;
 
 	const Registers_x86_64& r = session_->registers();
 	const bool is64 = session_->is64bit();

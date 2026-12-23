@@ -27,18 +27,19 @@ private:
 
     // File offset of the PE signature, read from the DOS header at 0x3C. Every
     // other header offset in this format is relative to it.
-    uint32_t peHeaderOffset;
+    uint64_t peHeaderOffset = 0;   // 64-bit: sums with it must not wrap
     // uint64_t* _reloc - use for rebasing
 
     // Fills commonSections from the PE section table and sets imageBase.
-    // Throws std::runtime_error if the architecture was not recognised.
-    void setHeadersOffsets() override;
+    void setHeadersOffsets(std::stop_token stopToken) override;
 public:
 
 
     // Reads the COFF Machine field from `data`, selects the decoder, and parses
-    // the section table. `outputs` receives each decoded line as it is emitted.
-    PE_Disassembler(AddressSpace& data, const std::vector<std::ostream*>& outputs);
+    // the section table. `outputs` receives each decoded line as it is emitted;
+    // `stopToken` cuts the parse short. Throws std::runtime_error for a truncated
+    // header or an unknown architecture.
+    PE_Disassembler(AddressSpace& data, const std::vector<std::ostream*>& outputs, std::stop_token stopToken = {});
 
 
 };

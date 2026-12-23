@@ -38,17 +38,26 @@ class DecoderProbe {
 public:
     explicit DecoderProbe(AddressSpace& as) : as_(as) {}
 
+    // The sweep call (decodeLine) for the length, the render call (decodeLineString)
+    // for the text, and the machine column from the file bytes the row's length
+    // covers - the same three sources Disassembler uses.
     Decoded run(bool is64Bit, uint64_t vaddr) {
         X86Decoder decoder(is64Bit);
-        InstructionStore decoded;
+        Row row;
         Decoded d;
         try {
-            const uint64_t next = decoder.decodeLine(as_, 0, vaddr, decoded);
+            const uint64_t next = decoder.decodeLine(as_, 0, vaddr, row);
             d.length = next;                 // start offset is 0
             d.truncated = (next == 0);       // catch path returns initAddress (== 0)
-            if (!d.truncated && !decoded.empty()) {
-                d.text    = decoded.back()->decodeLineString();
-                d.machine = decoded.back()->getMachineCode();
+            if (!d.truncated) {
+                d.text = decoder.decodeLineString(as_, 0, vaddr);
+                static constexpr char kHex[] = "0123456789abcdef";
+                for (uint8_t i = 0; i < row.length; ++i) {
+                    const uint8_t b = as_.read_u8(i);
+                    d.machine += kHex[b >> 4];
+                    d.machine += kHex[b & 0xF];
+                    d.machine += ' ';
+                }
             }
         } catch (const std::exception& e) {
             d.threw = true;

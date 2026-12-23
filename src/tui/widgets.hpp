@@ -79,6 +79,7 @@ inline bool rowAt(const Viewport& vp, int y, std::size_t top, std::size_t& row) 
 }
 
 std::string repeat(const char* glyph, int n);
+// At most `width` screen cells of `s`, ending in `clipGlyph` when something was cut.
 std::string clip(const std::string& s, std::size_t width, const char* clipGlyph);
 std::string hex0x(uint64_t v, int digits);    // "0x0000beef"
 std::string hexUpper(uint64_t v, int digits); // "0000BEEF"

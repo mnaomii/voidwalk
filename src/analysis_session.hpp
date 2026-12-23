@@ -11,6 +11,24 @@
 
 namespace voidwalk {
 
+// What a section holds, whatever the file calls it: the four lists of Sections.
+enum class SectionKind { Text, Data, ReadOnly, Bss };
+
+// One section as the frontends need it. `name` is the file's own, so it is raw untrusted
+// bytes: show it only through cli::termSafe or gui::visibleText. A Bss section has no
+// bytes in the file, so `offset` is not somewhere to jump to.
+struct SectionInfo {
+	std::string name;
+	SectionKind kind = SectionKind::Text;
+	uint64_t offset = 0;
+	uint64_t vaddr = 0;
+	uint64_t size = 0;
+};
+
+// The sections the parser kept, grouped by kind (several of a kind are each listed),
+// without the ones it never filled in.
+std::vector<SectionInfo> sectionsOf(const Disassembler& disassembler);
+
 // Cross-thread decode state, held behind a shared_ptr so the worker can reference
 // it independently of the Session.
 //
@@ -23,6 +41,17 @@ struct DecodeState {
 	bool fileChanged = false;
 };
 
+// The same handoff for a load: beginOpen()'s worker fills it in, then clears `running`.
+// On failure `disassembler` is null and `error` says why.
+struct OpenState {
+	std::atomic<bool> running{true};
+	std::string path;
+	std::string format;
+	std::string error;
+	std::shared_ptr<AddressSpace> space;
+	std::shared_ptr<Disassembler> disassembler;
+};
+
 // Everything a frontend needs from a loaded binary that is not presentation: the
 // address space, the disassembler, and the decode worker. Frontends subclass it and
 // add only their own view state.
@@ -31,6 +60,12 @@ struct DecodeState {
 // are always replaced together. adopt() is the only thing that does so.
 class Session {
 public:
+	// What a frontend's symbol list may hold: at most this many functions and this many
+	// strings, read from at most this much of each data section and of all of them.
+	static constexpr size_t kMaxSymbols = 50000;
+	static constexpr uint64_t kMaxSectionScan = 256 * 1024;
+	static constexpr uint64_t kMaxScanBytes = 4 * 1024 * 1024;
+
 	Session() = default;
 	virtual ~Session() = default;
 
@@ -41,8 +76,18 @@ public:
 
 	// Loads a binary, replacing whatever was loaded before, and starts a decode.
 	// Returns false and leaves the previous binary in place on failure, with the
-	// reason in status().
+	// reason in status(). `path` is UTF-8. Blocks for the header parse (not the
+	// decode); an event loop should use the calls below.
 	bool open(const std::string& path);
+
+	// open() without blocking: beginOpen() returns at once, the previous binary stays
+	// loaded and usable, and once isOpening() reads false finishOpen() installs the
+	// result with open()'s return value and status(). A second beginOpen() cancels the
+	// first; cancelOpen() drops it, leaving everything as it was.
+	void beginOpen(const std::string& path);
+	bool isOpening() const { return openState_ && openState_->running.load(std::memory_order_acquire); }
+	bool finishOpen();
+	void cancelOpen();
 
 	// True once a binary has been loaded successfully.
 	bool loaded() const { return disassembler_ != nullptr; }
@@ -77,6 +122,11 @@ public:
 	// it exits through the same path as a FileChanged from a UI-thread read.
 	void throwIfFileChanged() const;
 
+	// True when the loaded file was modified, replaced or deleted since it was opened: the
+	// rows may no longer match its bytes, so offer to open filePath() again. Costs a
+	// stat(), so poll it on focus or a slow timer, not per frame.
+	bool changedOnDisk() const;
+
 	void compact();
 
 	// Raw file bytes, clamped at end-of-file; empty when nothing is loaded.
@@ -86,6 +136,9 @@ public:
 
 	// Size of the loaded file in bytes; 0 when nothing is loaded.
 	size_t binarySize() const;
+
+	// sectionsOf() the loaded binary; empty when nothing is loaded.
+	std::vector<SectionInfo> sections() const;
 
 	// File offset of .text; 0 when nothing is loaded or it was not found.
 	uint64_t textOffset() const;
@@ -124,9 +177,11 @@ protected:
 	std::string status_;
 	std::shared_ptr<DecodeState> decodeState_;
 	uint64_t decodeGeneration_ = 0;
+	std::shared_ptr<OpenState> openState_;   // null unless an open is under way
 
-	// Declared LAST so it is destroyed - and therefore joined - before decodeState_,
+	// Declared LAST so they are destroyed - and therefore joined - before the state,
 	// disassembler_ and space_ are torn down.
+	std::jthread openThread_;
 	std::jthread decodeThread_;
 };
 

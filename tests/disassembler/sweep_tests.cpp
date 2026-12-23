@@ -91,9 +91,10 @@ class Sweep_Tests : public Tests {
         s.ready     = d.readyInstructions();
         const auto& swept = d.getInstructionAddresses();
         s.addrs.assign(swept.begin(), swept.end());
-        for (const auto& i : d.getDecodedInstructions()) {
-            s.text.push_back(i->decodeLineString());
-            s.machine.push_back(i->getMachineCode());
+        // Rendered on demand, the way the frontends read rows.
+        for (size_t i = 0; i < d.getDecodedInstructions().size(); ++i) {
+            s.text.push_back(d.decodeLineString(i));
+            s.machine.push_back(d.getMachineCode(i));
         }
         return s;
     }
@@ -269,6 +270,32 @@ class Sweep_Tests : public Tests {
         }
     }
 
+    // --- invariant 10: the sweep reads only bytes the section and file hold (B14)
+    void testStopsAtSectionEnd() {
+        // CALL rel32 cut short by the end of .text: its rel32 would be .shstrtab's bytes.
+        const auto s = sweep({0x90, 0xE8}, true, 0x3E);
+        expect_eq((long long)s.text.size(), 1, "an instruction running past .text's end is not decoded");
+
+        // .text claiming 2^64-1 bytes: end = start + size overflowed and reserveFor()
+        // asked for 2^51 blocks. Now the sweep stops at EOF.
+        fixtures::ByteBuf b; b.data = fixtures::buildELF(true, 0x3E, sampleText64()).bytes;
+        b.patch64(fixtures::elf64SectionField(b.data, 1, fixtures::elf64_sh::sh_size), ~0ull);
+        fixtures::TempBinary tmp(b.data);
+        AddressSpace as(tmp.path());
+        ELF_Disassembler d(as, {});
+        std::string threw;
+        try { d.decode(); } catch (const std::exception& e) { threw = e.what(); }
+        expect(threw.empty(), threw.empty() ? ".text sh_size = 2^64-1 sweeps without throwing"
+                                            : ".text sh_size = 2^64-1 threw: " + threw);
+        const size_t n = d.getDecodedInstructions().size();
+        const Header& text = d.getSections().text.front();
+        const uint64_t end = n ? text.getOffset() + (d.getInstructionAddresses()[n - 1] - text.getVaddr())
+                                   + d.getDecodedInstructions()[n - 1].length : 0;
+        expect(n >= 12 && end <= as.size(), "the oversized .text sweep ends inside the file ("
+               + std::to_string(n) + " instructions, last ends at " + std::to_string(end)
+               + " of " + std::to_string(as.size()) + ")");
+    }
+
     void runAll() {
         running("testParallelVectors");       testParallelVectors();
         running("testMonotonicAddresses");    testMonotonicAddresses();
@@ -279,6 +306,7 @@ class Sweep_Tests : public Tests {
         running("testDecodeIsRepeatable");    testDecodeIsRepeatable();
         running("testEmptyText");             testEmptyText();
         running("testSweep32");               testSweep32();
+        running("testStopsAtSectionEnd");     testStopsAtSectionEnd();
     }
 
 public:

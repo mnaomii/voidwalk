@@ -7,6 +7,10 @@
 #include "tests/framework/base.hpp"
 #include "tests/framework/fixtures.hpp"
 #include "address_space.hpp"
+#include "tests/framework/isolate.hpp"
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 
 class AddressSpace_Tests : public Tests {
@@ -66,7 +70,68 @@ class AddressSpace_Tests : public Tests {
         expect(threw, "opening a missing file throws");
     }
 
+    // Paths are UTF-8 on every platform (B17).
+    void testNonAsciiPath() {
+        fixtures::TempBinary tmp(payload(), u8"\u0163est_\u017d_\u65e5\u672c_");
+        std::string error;
+        try { AddressSpace as(tmp.path()); error = as.size() == 10 ? "" : "wrong size"; }
+        catch (const std::exception& e) { error = e.what(); }
+        expect_eq(error, "", "a UTF-8 path opens");
+    }
+
+    // A linker or an IDE may hold the file open for writing (B34).
+    void testOpenWhileHeldForWriting() {
+        fixtures::TempBinary tmp(payload());
+        std::ofstream writer(tmp.native(), std::ios::binary | std::ios::app);
+        std::string error;
+        try { AddressSpace as(tmp.path()); } catch (const std::exception& e) { error = e.what(); }
+        expect_eq(error, "", "a file someone else has open for writing opens");
+    }
+
+    // Frontends show these as they are (B26).
+    void testCleanMessages() {
+        std::string error;
+        try { AddressSpace as("no_such_file_voidwalk"); } catch (const std::exception& e) { error = e.what(); }
+        expect(error.rfind("cannot open no_such_file_voidwalk: ", 0) == 0 && error.back() != '.' && error.back() != '\n',
+               "a failed open reads as one clean sentence [" + error + "]");
+    }
+
+    void testChangedOnDisk() {
+        fixtures::TempBinary tmp(payload());
+        AddressSpace as(tmp.path());
+        expect(!as.changedOnDisk(), "an untouched file has not changed");
+        // Same size, new contents: only the modification time tells.
+        { std::fstream f(tmp.native(), std::ios::binary | std::ios::in | std::ios::out); f.put('X'); }
+        std::filesystem::last_write_time(tmp.native(), std::filesystem::last_write_time(tmp.native()) + std::chrono::seconds(2));
+        expect(as.changedOnDisk(), "a same-size rewrite is a change");
+    }
+
+#ifndef _WIN32
+    // Truncation is reported every time, and a SIGBUS that is not ours still reaches the
+    // handler that was there first, however many files were opened since (B35).
+    void testSigbus() {
+        const auto truncated = isolate::run([&] {
+            for (int i = 0; i < 3; ++i) {
+                fixtures::TempBinary tmp(std::vector<uint8_t>(3 * 65536, 1));
+                AddressSpace as(tmp.path());
+                std::filesystem::resize_file(tmp.native(), 10);
+                bool caught = false;
+                try { as.read_u8(2 * 65536); } catch (const FileChanged&) { caught = true; }
+                if (!caught) std::_Exit(3);
+            }
+        });
+        expect(truncated == isolate::Outcome::Ok, "reading a truncated file throws FileChanged, repeatedly");
+    }
+#endif
+
     void runAll() {
+        running("testNonAsciiPath");     testNonAsciiPath();
+        running("testOpenWhileHeldForWriting"); testOpenWhileHeldForWriting();
+        running("testCleanMessages");    testCleanMessages();
+        running("testChangedOnDisk");    testChangedOnDisk();
+#ifndef _WIN32
+        running("testSigbus");           testSigbus();
+#endif
         running("testSize");             testSize();
         running("testLittleEndianReads");testLittleEndianReads();
         running("testBoundaries");       testBoundaries();

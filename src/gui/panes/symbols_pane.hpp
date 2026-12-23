@@ -3,6 +3,7 @@
 #include "gui/symbols.hpp"
 #include "gui/theme/theme.hpp"
 
+#include <QAbstractItemModel>
 #include <QWidget>
 #include <cstdint>
 #include <vector>
@@ -10,10 +11,47 @@
 class QAction;
 class QLabel;
 class QLineEdit;
-class QTreeWidget;
-class QTreeWidgetItem;
+class QTimer;
+class QTreeView;
 
 namespace gui {
+
+// The sidebar's rows: one top-level row per non-empty group, its matches under it.
+// A model rather than a QTreeWidget: an item object per symbol made every keystroke
+// in the filter rebuild tens of thousands of them.
+class SymbolsModel : public QAbstractItemModel {
+public:
+	using QAbstractItemModel::QAbstractItemModel;
+
+	static constexpr int AddrRole = Qt::UserRole + 1;
+	static constexpr int StringRole = Qt::UserRole + 2;   // true: AddrRole is a file offset
+
+	// Replaces the rows with the symbols of `list` whose name contains `needle`.
+	// `scanning` shows a single "Scanning…" row instead. `list` is borrowed until the
+	// next call.
+	void show(const SymbolList& list, const QString& needle, bool scanning, const Theme& theme);
+	int matches() const { return matches_; }
+
+	QModelIndex index(int row, int column, const QModelIndex& parent = {}) const override;
+	QModelIndex parent(const QModelIndex& index) const override;
+	int rowCount(const QModelIndex& parent = {}) const override;
+	int columnCount(const QModelIndex& = {}) const override { return 2; }
+	QVariant data(const QModelIndex& index, int role) const override;
+	QVariant headerData(int section, Qt::Orientation orientation, int role) const override;
+	Qt::ItemFlags flags(const QModelIndex& index) const override;
+
+private:
+	struct Group {
+		QString title;
+		QColor color;
+		bool cut = false;                        // the list was capped
+		std::vector<const SymbolInfo*> rows;
+	};
+	std::vector<Group> groups_;
+	Theme theme_ = Theme::dark();
+	bool scanning_ = false;
+	int matches_ = 0;
+};
 
 // Symbol sidebar: FUNCTIONS / IMPORTS / STRINGS, each a collapsible group with
 // name on the left and address (or module) on the right. Selecting a function
@@ -23,18 +61,12 @@ namespace gui {
 // lookup lives here, in the filter box, instead of behind a dialog.
 //
 // Contents come from collectSymbols() (model/symbols.h), so the pane needs no
-// core API of its own and empty groups simply don't render.
+// core API of its own and empty groups simply don't render. A group whose list was
+// capped shows its count with a "+".
 //
-// The scan runs synchronously on the UI thread. It used to run on a worker, but
-// that made it a second reader of the core's instruction vectors, concurrent with
-// the UI thread — which blocks any post-decode compaction of those vectors (a
-// reallocation under a live reader is exactly the crash the reserve in decode()
-// exists to prevent). Running it here means that when refresh() returns, nothing
-// is reading the core but this thread.
-//
-// The cost is real: the scan walks every decoded row and formats a string for
-// each, so on a large binary refresh() blocks the UI for as long as that takes.
-// refresh() is called from MainWindow::refreshAll() on the decode's final tick.
+// The scan runs synchronously on the UI thread: it is one walk of the rows and a
+// capped read of the data sections. refresh() is called from MainWindow::refreshAll()
+// on the decode's final tick.
 class SymbolsPane : public QWidget {
 	Q_OBJECT
 public:
@@ -51,17 +83,19 @@ signals:
 	void memoryRequested(uint64_t fileOffset);
 
 private:
-	void rebuild();                       // re-applies filter_ to symbols_
-	QTreeWidgetItem* addGroup(const QString& title, int count);
+	void rebuild();                       // re-applies filter_ to list_
+	void fitAddressColumn();              // wide enough for the longest address listed
 
 	Session* session_ = nullptr;
 	Theme theme_ = Theme::dark();
 	QLabel* header_ = nullptr;
 	QLabel* countLabel_ = nullptr;
 	QLineEdit* filter_ = nullptr;
+	QTimer* debounce_ = nullptr;          // filter_ keystrokes -> one rebuild()
 	QAction* clearAct_ = nullptr;         // filter_'s clear button, shown while it has text
-	QTreeWidget* tree_ = nullptr;
-	std::vector<SymbolInfo> symbols_;
+	QTreeView* tree_ = nullptr;
+	SymbolsModel* model_ = nullptr;
+	SymbolList list_;
 
 	// True between the decode starting and the scan producing its rows, so rebuild()
 	// shows "Scanning…" instead of an empty sidebar. UI thread only.
@@ -69,4 +103,3 @@ private:
 };
 
 } // namespace gui
-

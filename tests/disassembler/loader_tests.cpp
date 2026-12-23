@@ -85,6 +85,13 @@ class Loader_Tests : public Tests {
 
         std::shared_ptr<Disassembler> d;
         expect(raises([&]{ make_disassembler(as, &d); }), "1-byte file is rejected");
+
+        // "MZ" and no room for the PE offset: not a PE, rather than a bad offset (B31).
+        fixtures::TempBinary stub(std::vector<uint8_t>{ 'M', 'Z', 0x90, 0x00 });
+        AddressSpace stubSpace(stub.path());
+        std::string error;
+        try { make_disassembler(stubSpace, &d); } catch (const std::exception& e) { error = e.what(); }
+        expect_eq(error, "Not an ELF or PE binary.", "a 4-byte MZ file is named for what it is");
     }
 
     void runAll() {

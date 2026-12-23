@@ -247,8 +247,8 @@ class Malformed_Tests : public Tests {
 
     // --- output path ---------------------------------------------------------
     // The CLI's --print mode streams each line as it decodes. That path keeps a
-    // cursor into the instruction vectors which decode() does not reset, so a
-    // second sweep on the same object indexes past the end.
+    // cursor into the instruction vectors; decode() resets it now (was SWP-04), and
+    // this guards that a second sweep on the same object stays in bounds.
     void testStreamingOutputIsRepeatable() {
         if (!isolate::supported) { skip("streaming decode twice", "no crash isolation"); return; }
         const auto outcome = isolate::run([]{
@@ -259,12 +259,11 @@ class Malformed_Tests : public Tests {
             std::vector<std::ostream*> streams{ &sink };
             ELF_Disassembler d(as, streams);
             d.decode();
-            d.decode();   // nextEmitIndex is never reset
+            d.decode();   // must start again at nextEmitIndex 0
         });
-        expect_xfail(outcome != isolate::Outcome::Crashed,
-                     std::string("decode() twice with an output stream -> ")
-                         + isolate::describe(outcome),
-                     "nextEmitIndex not reset (disassembler.cpp:398)");
+        expect(outcome != isolate::Outcome::Crashed,
+               std::string("decode() twice with an output stream -> ")
+                   + isolate::describe(outcome));
     }
 
     void runAll() {

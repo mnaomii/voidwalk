@@ -73,6 +73,15 @@
     <ClCompile Include="..\src\tui\ui.cpp">
       <Filter>TUI</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\tui\widgets.cpp">
+      <Filter>TUI</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\tui\syntax.cpp">
+      <Filter>TUI</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\tui\panes\symbols_pane.cpp">
+      <Filter>TUI</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\gui\gui_main.cpp">
       <Filter>GUI</Filter>
     </ClCompile>
@@ -180,6 +189,9 @@
     <ClInclude Include="..\src\cli\console.hpp">
       <Filter>Console-utils</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\cli\json_output.hpp">
+      <Filter>Console-utils</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\cli\hex_reader.hpp">
       <Filter>Console-utils</Filter>
     </ClInclude>
@@ -199,6 +211,9 @@
       <Filter>Core</Filter>
     </ClInclude>
     <ClInclude Include="..\src\disassembler\format\pe\pe_disassembler.hpp">
+      <Filter>Core</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\disassembler\format\section_list.hpp">
       <Filter>Core</Filter>
     </ClInclude>
     <ClInclude Include="..\src\disassembler\format\pe\pe_sections.hpp">
@@ -242,6 +257,16 @@
     </ClInclude>
     <ClInclude Include="..\src\tui\ui.hpp">
       <Filter>TUI</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\tui\widgets.hpp">
+      <Filter>TUI</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\tui\syntax.hpp">
+      <Filter>TUI</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\machine_info.h" />
+    <ClInclude Include="..\src\machine_info.hpp">
+      <Filter>Core</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>

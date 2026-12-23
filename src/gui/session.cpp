@@ -61,30 +61,10 @@ std::string formatDisasmText(const std::string& raw) {
 const Registers_x86_64 kZeroRegisters{};
 const std::vector<uint64_t> kEmptyStack{};
 
-// The two reads Session and Snapshot both do, factored out so the UI-thread and
-// the worker-thread paths can never drift apart. Both are pure reads of core
+// The read Session and Snapshot both do, factored out so the UI-thread and
+// the worker-thread paths can never drift apart. A pure read of core
 // state that a running decode does not mutate (the section table is filled
 // before decode() starts; the mapping is fixed for the file's lifetime).
-std::vector<SectionInfo> sectionsOf(const Disassembler& d) {
-	std::vector<SectionInfo> out;
-	const Sections& s = d.getSections();
-	// One entry per section of each kind: a binary may have several (e.g. more than
-	// one .text), and each is its own jump target.
-	auto add = [&out](const char* name, const std::vector<Header>& list) {
-		for (const Header& h : list) {
-			// Drop sections the parser never filled in (offset and size both zero) so
-			// the pane doesn't list a jump target that goes nowhere.
-			if (h.getOffset() == 0 && h.getSize() == 0) continue;
-			out.push_back({name, h.getOffset(), h.getVaddr(), h.getSize()});
-		}
-	};
-	add(".text", s.text);
-	add(".data", s.data);
-	add(".rodata", s.readOnly);
-	add(".bss", s.bss);
-	return out;
-}
-
 std::vector<uint8_t> bytesOf(AddressSpace& space, uint64_t offset, size_t count) {
 	std::vector<uint8_t> out;
 	size_t max = space.size();
@@ -112,17 +92,17 @@ uint64_t Snapshot::rowVaddr(size_t i) const {
 
 std::string Snapshot::rowText(size_t i) const {
 	if (!disassembler_ || i >= rows_) return {};
-	return formatDisasmText(disassembler_->getDecodedInstructions()[i]->decodeLineString());
+	return formatDisasmText(disassembler_->decodeLineString(i));
 }
 
 Instruction::Flow Snapshot::rowFlow(size_t i) const {
 	if (!disassembler_ || i >= rows_) return Instruction::Flow::None;
-	return disassembler_->getDecodedInstructions()[i]->flow();
+	return disassembler_->getDecodedInstructions()[i].flow;
 }
 
 uint64_t Snapshot::rowTarget(size_t i) const {
 	if (!disassembler_ || i >= rows_) return 0;
-	return disassembler_->getDecodedInstructions()[i]->target();
+	return disassembler_->getDecodedInstructions()[i].target;
 }
 
 uint64_t Snapshot::entryPoint() const {
@@ -131,7 +111,7 @@ uint64_t Snapshot::entryPoint() const {
 
 std::vector<SectionInfo> Snapshot::sections() const {
 	if (!disassembler_) return {};
-	return sectionsOf(*disassembler_);
+	return voidwalk::sectionsOf(*disassembler_);
 }
 
 std::vector<uint8_t> Snapshot::bytes(uint64_t offset, size_t count) const {
@@ -147,6 +127,38 @@ void Session::onDecodeStarted() {
 	decodedForReal_ = false;
 }
 
+void Session::close() {
+	decodeThread_ = {};   // stops and joins the sweep first: it reads both of the below
+	decodeState_.reset();
+	disassembler_.reset();
+	space_.reset();
+	filePath_.clear();
+	format_.clear();
+	status_.clear();
+	++decodeGeneration_;  // the views hold rows of a binary that is gone
+	onDecodeStarted();
+}
+
+bool Session::stubDecoder() const {
+	if (!loaded()) return false;
+	const auto arch = disassembler_->architecture();
+	return arch != voidwalk::Arch::X86 && arch != voidwalk::Arch::X86_64;
+}
+
+size_t Session::rawByteCount() const {
+	size_t total = 0;
+	if (!decodedForReal_)
+		for (const DisasmRow& row : fallbackRows_) total += (row.bytes.size() + 1) / 3; // "AA BB CC"
+	return total;
+}
+
+bool Session::rowContains(size_t i, uint64_t vaddr) const {
+	if (i >= rowCount() || vaddr < rowVaddr(i)) return false;
+	const uint64_t length = decodedForReal_ ? disassembler_->getDecodedInstructions()[i].length
+	                                        : (fallbackRows_[i].bytes.size() + 1) / 3;
+	return vaddr - rowVaddr(i) < length;
+}
+
 const Registers_x86_64& Session::registers() const {
 	return loaded() ? disassembler_->getRegisters() : kZeroRegisters;
 }
@@ -155,11 +167,6 @@ const Registers_x86_64& Session::registers() const {
 // so this is always empty - which is all it ever held, since nothing executes yet.
 const std::vector<uint64_t>& Session::stack() const {
 	return kEmptyStack;
-}
-
-std::vector<SectionInfo> Session::sections() const {
-	if (!loaded()) return {};
-	return sectionsOf(*disassembler_);
 }
 
 Snapshot Session::snapshot() const {
@@ -261,20 +268,20 @@ std::string Session::rowBytes(size_t i) const {
 	if (!decodedForReal_)
 		return i < fallbackRows_.size() ? fallbackRows_[i].bytes : std::string{};
 	if (i >= shownRows_) return {};
-	// Straight from the decoder's recorded machine code — no file IO, no core copy.
-	std::string b = disassembler_->getDecodedInstructions()[i]->getMachineCode();
+	// Straight from the mapped file: the row's length picks the bytes, no decode.
+	std::string b = disassembler_->getMachineCode(i);
 	while (!b.empty() && b.back() == ' ') b.pop_back(); // trim the trailing separator
 	return b;
 }
 
 Instruction::Flow Session::rowFlow(size_t i) const {
 	if (!loaded() || !decodedForReal_ || i >= shownRows_) return Instruction::Flow::None;
-	return disassembler_->getDecodedInstructions()[i]->flow();
+	return disassembler_->getDecodedInstructions()[i].flow;
 }
 
 uint64_t Session::rowTarget(size_t i) const {
 	if (!loaded() || !decodedForReal_ || i >= shownRows_) return 0;
-	return disassembler_->getDecodedInstructions()[i]->target();
+	return disassembler_->getDecodedInstructions()[i].target;
 }
 
 std::string Session::rowText(size_t i) const {
@@ -282,7 +289,7 @@ std::string Session::rowText(size_t i) const {
 	if (!decodedForReal_)
 		return i < fallbackRows_.size() ? fallbackRows_[i].text : std::string{};
 	if (i >= shownRows_) return {};
-	return formatDisasmText(disassembler_->getDecodedInstructions()[i]->decodeLineString());
+	return formatDisasmText(disassembler_->decodeLineString(i)); // re-decoded, not stored
 }
 
 } // namespace gui

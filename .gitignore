@@ -39,7 +39,8 @@
 
 # Misc
 
-*.txt
+# local agent notes
+CLAUDE.md
 
 # debug information files
 *.dwo
@@ -49,11 +50,20 @@
 .testing/
 .vscode/
 
-*.md
-
 exec/
 cmake-build-*/
 .idea/
 .local/
 build/
-scripts/
+out/
+vcpkg_installed/
+*.stackdump
+
+# Visual Studio: keep only the solution + project files
+.vs/
+*.user
+.vs-project/*
+!.vs-project/*.sln
+!.vs-project/*.slnx
+!.vs-project/*.vcxproj
+!.vs-project/*.vcxproj.filters

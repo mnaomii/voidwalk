@@ -21,6 +21,7 @@
 #include "tests/framework/base.hpp"
 #include "tests/framework/fixtures.hpp"
 #include "tests/framework/isolate.hpp"
+#include "analysis_session.hpp"
 #include "disassembler/format/elf/elf_disassembler.hpp"
 
 #include <atomic>
@@ -154,9 +155,12 @@ class AsyncDecode_Tests : public Tests {
                 const size_t ready = d.readyInstructions();
                 const auto& ins = d.getDecodedInstructions();
                 const auto& addr = d.getInstructionAddresses();
+                // Renders on this thread while the worker is decoding on its own -
+                // the decoder is shared, exactly as the UI shares it.
                 for (size_t i = ready > 500 ? ready - 500 : 0; i < ready; ++i) {
                     sink += addr[i];
-                    sink += ins[i]->decodeLineString().size();
+                    sink += ins[i].length;
+                    sink += d.decodeLineString(i).size();
                 }
             }
             worker.join();
@@ -206,7 +210,60 @@ class AsyncDecode_Tests : public Tests {
                    + isolate::describe(outcome));
     }
 
+    // --- opening through the session ------------------------------------------
+    static void waitForOpen(const voidwalk::Session& s) {
+        while (s.isOpening()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    void testSessionOpen() {
+        fixtures::TempBinary good(fixtures::buildELF(true, 0x3E, largeText(2000)).bytes);
+        fixtures::TempBinary bad(std::vector<uint8_t>(64, 0));
+
+        voidwalk::Session s;
+        expect(s.open(good.path()) && s.loaded(), "open() loads a binary");
+        expect(!s.open(bad.path()), "open() reports a file it cannot parse");
+        expect_eq(s.status(), "Open failed: Not an ELF or PE binary.", "...with the reason in status()");
+        expect_eq(s.filePath(), good.path(), "...and keeps the previous binary");
+
+        fixtures::TempBinary empty(fixtures::buildELF(true, 0x3E, {}).bytes);
+        voidwalk::Session none;
+        expect(none.open(empty.path()), "a binary with an empty .text opens");
+        while (none.isDecoding()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        expect_eq(none.decodeNote(), "The code section is empty.", "...and says why there are no rows");
+
+        const uint64_t generation = s.decodeGeneration();
+        s.beginOpen(good.path());
+        expect(s.decodeGeneration() == generation && s.loaded(), "beginOpen() leaves the loaded binary alone");
+        waitForOpen(s);
+        expect(s.finishOpen() && s.decodeGeneration() == generation + 1, "finishOpen() installs the result");
+        expect(!s.finishOpen(), "a result is installed once");
+
+        s.beginOpen(bad.path());
+        s.cancelOpen();
+        expect(!s.isOpening() && !s.finishOpen() && s.filePath() == good.path(), "cancelOpen() drops the load");
+        expect(!s.changedOnDisk(), "an untouched file is not reported as changed");
+    }
+
+    // Opens, cancels, reopens and destroys at every stage, sweep running or not: the
+    // sanitizer builds (ASan, TSan) are what judges this one.
+    void testSessionChurn() {
+        fixtures::TempBinary a(fixtures::buildELF(true, 0x3E, largeText(3000)).bytes);
+        fixtures::TempBinary b(fixtures::elfWithManySections(20000, ".text"));
+        for (int i = 0; i < 40; ++i) {
+            voidwalk::Session s;
+            s.open(a.path());
+            s.beginOpen(i % 2 ? a.path() : b.path());
+            if (i % 3 == 0) s.beginOpen(a.path());
+            if (i % 4 == 0) { waitForOpen(s); s.finishOpen(); }
+            if (i % 5 == 0) s.cancelOpen();
+            if (i % 7 == 0) { voidwalk::Session moved = std::move(s); moved.open(a.path()); }
+        }
+        expect(true, "opening, cancelling and closing in any order is clean");
+    }
+
     void runAll() {
+        running("testSessionOpen");                     testSessionOpen();
+        running("testSessionChurn");                    testSessionChurn();
         running("testReadyCountIsSaneAfterDecode");     testReadyCountIsSaneAfterDecode();
         running("testStopTokenCancels");                testStopTokenCancels();
         running("testStopMidSweepKeepsPartialResults"); testStopMidSweepKeepsPartialResults();

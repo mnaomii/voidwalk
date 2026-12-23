@@ -1,6 +1,8 @@
 #pragma once
 #include "gui/theme/theme.hpp"
 
+#include <QCache>
+#include <QStaticText>
 #include <QStyledItemDelegate>
 #include <cstdint>
 #include <vector>
@@ -53,7 +55,31 @@ private:
 	std::vector<Token> tokenize(const QString& instruction, bool branch) const;
 	bool isBreakpoint(int row) const;
 
+	// Per-font numbers the paint path needs on every cell, computed once per font.
+	// charWidth is set only for a fixed-pitch font (as monoFont() asks for): text
+	// is then measured by counting characters instead of shaping it, which was most
+	// of a repaint's cost. 0 means measure for real.
+	struct Metrics {
+		QFont font;
+		qreal charWidth = 0;
+		qreal ascent = 0;
+		qreal descent = 0;
+		qreal ellipsisWidth = 0;
+	};
+	const Metrics& metrics(const QFont& font) const;
+	qreal advance(const QString& text, const QFont& font) const;
+
+	// Draws `text` in the painter's pen and font with its top-left at `topLeft`,
+	// reusing the layout from an earlier frame when the same string was drawn
+	// before. At a fractional scale factor Qt repaints every visible row on each
+	// scroll step, nearly all of them already drawn the frame before, and laying text
+	// out again was the bulk of a repaint.
+	void drawLaidOut(QPainter* painter, const QPointF& topLeft, const QString& text) const;
+
 	Theme theme_;
+	mutable Metrics metrics_;
+	// Laid-out strings by text, for the font in metrics_. A few screens' worth.
+	mutable QCache<QString, QStaticText> laidOut_{4096};
 	int currentRow_ = -1;
 	std::vector<int> breakpoints_;
 };

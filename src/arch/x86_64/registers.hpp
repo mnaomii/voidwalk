@@ -1,5 +1,8 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
+#include <array>
+#include <cstring>
 
 namespace voidwalk {
 
@@ -16,9 +19,11 @@ namespace voidwalk {
             // adds another byte to the representation, stores it in little endian
             ExtendedType& operator+=(const uint8_t& value){ if (byteCount < T) bytes[byteCount++] = value; return *this; }
 
+            // The index-th 8 bytes, or 0 past the register's end.
             uint64_t qword(const size_t index) const
             {
                 uint64_t result{};
+                if (index >= T / 8) return result;
                 memcpy(&result, bytes.data() + index * 8, 8 );
                 return result;
             }

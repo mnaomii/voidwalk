@@ -1,5 +1,7 @@
 #pragma once
 #include <cstdint>
+#include <string>
+#include <utility>
 
 namespace voidwalk {
 
@@ -21,6 +23,7 @@ private:
         uint64_t vaddr; // address during runtime
         uint64_t offset; // address on disk
         uint64_t size; // total size of section (bytes)
+        std::string name; // as the file spells it: raw, untrusted bytes, maybe empty
 
 public:
 
@@ -28,7 +31,10 @@ public:
     Header() : vaddr(0), offset(0), size(0) {};
 
     // Runtime virtual address, file offset, and size in bytes.
-    Header(uint64_t virtualAddress, uint64_t fileOffset, uint64_t sizeInBytes) : vaddr(virtualAddress), offset(fileOffset), size(sizeInBytes) {};
+    Header(uint64_t virtualAddress, uint64_t fileOffset, uint64_t sizeInBytes, std::string sectionName = {})
+        : vaddr(virtualAddress), offset(fileOffset), size(sizeInBytes), name(std::move(sectionName)) {};
+
+    const std::string& getName() const { return name; }
 
     void setVaddr(uint64_t value) { vaddr = value; }
     void setOffset(uint64_t value) { offset = value; }

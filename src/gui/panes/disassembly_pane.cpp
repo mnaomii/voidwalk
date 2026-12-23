@@ -2,14 +2,21 @@
 
 #include "gui/panes/column_fit.hpp"
 #include "gui/panes/disasm_delegate.hpp"
+#include "gui/plain_text.hpp"
 #include "gui/symbols.hpp"
 
 #include <QAbstractItemView>
+#include <QEvent>
 #include <QFontMetrics>
 #include <QHeaderView>
 #include <QLabel>
+#include <QMouseEvent>
+#include <QScrollBar>
 #include <QTableView>
 #include <QVBoxLayout>
+
+#include <algorithm>
+#include <climits>
 
 namespace gui {
 
@@ -18,12 +25,16 @@ namespace {
 // has horizontal air, tight enough that a screen still holds ~28 rows. The old
 // 24px with an unhinted 13px font left descenders touching the next row's caps.
 constexpr int kRowHeight = 25;
+// A view's height is an int of pixels; past this many rows it overflows and nothing paints.
+constexpr std::size_t kMaxViewRows = (INT_MAX - (1 << 20)) / kRowHeight;
 constexpr int kGutterWidth = 26;
 constexpr int kNotesWidth = 150;
 // Floor for a column the user drags. Low enough that the gutter (26px, and not
 // draggable anyway) is not forced wider, high enough that a collapsed column
 // still leaves a grab handle you can find.
 constexpr int kMinSectionWidth = 26;
+// Back steps kept; the oldest go first.
+constexpr std::size_t kMaxHistory = 256;
 
 } // namespace
 
@@ -54,6 +65,7 @@ void DisasmModel::syncTo(int n) {
 void DisasmModel::clearEdits() {
 	if (edits_.empty()) return;
 	edits_.clear();
+	emit editsChanged();
 	// Repaint the Instruction column so any override text reverts to the decode.
 	if (rows_ > 0)
 		emit dataChanged(index(0, DisassemblyPane::ColInstruction),
@@ -101,6 +113,7 @@ QVariant DisasmModel::data(const QModelIndex& index, int role) const {
 	// Each row*() call reads through to the core for this one row only.
 	if (index.row() >= rows_ || row >= session_->rowCount()) return {};
 
+	try {
 	switch (index.column()) {
 	case DisassemblyPane::ColGutter:
 		return {}; // delegate paints the marker; no text
@@ -114,6 +127,10 @@ QVariant DisasmModel::data(const QModelIndex& index, int role) const {
 		return QString::fromStdString(session_->rowText(row));
 	case DisassemblyPane::ColNotes:
 		return noteFor(index.row());
+	}
+	}
+	catch (const voidwalk::FileChanged&) {
+		session_->readFailed();
 	}
 	return {};
 }
@@ -147,10 +164,12 @@ bool DisasmModel::setData(const QModelIndex& index, const QVariant& value, int r
 
 	const auto row = static_cast<std::size_t>(index.row());
 	const std::string text = value.toString().toStdString();
-	bool found = false;
-	for (auto& e : edits_)
-		if (e.first == row) { e.second = text; found = true; break; }
-	if (!found) edits_.emplace_back(row, text);
+	// Closing an editor commits it, changed or not: only a change is an edit, and
+	// typing the original back removes one.
+	if (value.toString() == data(index, Qt::EditRole).toString()) return false;
+	const bool original = session_ && text == session_->rowText(row);
+	std::erase_if(edits_, [row](const auto& e) { return e.first == row; });
+	if (!original) edits_.emplace_back(row, text);
 
 	emit dataChanged(index, index, {Qt::DisplayRole, Qt::EditRole});
 	emit editsChanged();
@@ -168,6 +187,8 @@ DisassemblyPane::DisassemblyPane(QWidget* parent)
 	layout->setSpacing(0);
 
 	banner_ = new QLabel(this);
+	banner_->setObjectName(QStringLiteral("disasmBanner"));
+	banner_->setTextFormat(Qt::PlainText);   // the note can quote the file
 	banner_->setWordWrap(true);
 	banner_->setStyleSheet(QStringLiteral("color: palette(mid); padding: 8px 12px;"));
 	banner_->setVisible(false);
@@ -181,9 +202,9 @@ DisassemblyPane::DisassemblyPane(QWidget* parent)
 	view_->setSelectionBehavior(QAbstractItemView::SelectRows);
 	view_->setSelectionMode(QAbstractItemView::SingleSelection);
 	// Only the Instruction column is editable (enforced by the model's flags()).
-	view_->setEditTriggers(QAbstractItemView::DoubleClicked
-		| QAbstractItemView::SelectedClicked
-		| QAbstractItemView::EditKeyPressed);
+	// Not SelectedClicked: a second click on a row must not open an editor that
+	// swallows the next keys.
+	view_->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
 	view_->verticalHeader()->setVisible(false);
 	view_->verticalHeader()->setDefaultSectionSize(kRowHeight);
 	view_->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
@@ -210,7 +231,7 @@ DisassemblyPane::DisassemblyPane(QWidget* parent)
 	// widen, so it stays fixed and keeps its handle out of the way.
 	head->setSectionResizeMode(ColGutter, QHeaderView::Fixed);
 	view_->setColumnWidth(ColGutter, kGutterWidth);
-	view_->setColumnWidth(ColAddress, fm.horizontalAdvance(QStringLiteral("0x00000000")) + kCellPadding);
+	view_->setColumnWidth(ColAddress, fm.horizontalAdvance(QStringLiteral("0x00000000")) + kCellPadding);   // until a file says
 	// Seven bytes, not six: a RIP-relative LEA — the single most common shape in
 	// 64-bit code — encodes to exactly seven, and at six every one of those rows
 	// opened with an ellipsis.
@@ -221,6 +242,9 @@ DisassemblyPane::DisassemblyPane(QWidget* parent)
 	delegate_ = new DisasmDelegate(view_);
 	view_->setItemDelegate(delegate_);
 	layout->addWidget(view_);
+
+	// Mouse events land on the viewport, not the view.
+	view_->viewport()->installEventFilter(this);
 
 	// The model owns the edit set (setData is the only place edits arrive); bubble
 	// its change signal up so MainWindow's Recompile action tracks it as before.
@@ -241,42 +265,72 @@ void DisassemblyPane::refresh() {
 	if (!session_ || !session_->loaded()) {
 		banner_->setVisible(false);
 		model_->resetRows();
+		clearHistory();
 		lastGen_ = session_ ? session_->decodeGeneration() : 0;
 		return;
 	}
 
-	// decodedForReal() is briefly false at the start of every decode, before the
-	// first instructions publish. Don't flash a "stub" banner at a decoder that is
-	// simply still working — only surface it once the worker has finished and
-	// genuinely produced no real instructions (a truly unimplemented arch).
-	if (!session_->decodedForReal() && !session_->isDecoding()) {
-		const QString note = QString::fromStdString(session_->decodeNote());
-		banner_->setText(!note.isEmpty()
-			? note
-			: tr("The decoder for %1 is a stub - showing raw .text bytes instead of real instructions.")
-				.arg(QString::fromStdString(session_->architecture())));
-		banner_->setVisible(true);
-	} else {
-		banner_->setVisible(false);
+	// Only once the worker has finished: decodedForReal() is briefly false at the
+	// start of every decode, and the note is not readable before that.
+	QString note;
+	if (!session_->isDecoding()) {
+		const QString why = QString::fromStdString(session_->decodeNote());
+		if (session_->decodedForReal()) {
+			if (!why.isEmpty()) note = tr("Decode stopped: %1").arg(why);
+		}
+		else if (session_->stubDecoder()) {
+			note = tr("%1 decoding is not implemented — showing raw bytes.")
+				.arg(QString::fromStdString(session_->architecture()));
+		}
+		else {
+			note = why.isEmpty() ? tr("No instructions could be decoded — showing raw bytes.") : why;
+		}
 	}
+	if (session_->rowCount() > kMaxViewRows)
+		note += (note.isEmpty() ? QString() : QStringLiteral(" "))
+			+ tr("Listing cut at %1 rows: the view cannot hold more.").arg(kMaxViewRows);
+	banner_->setText(visibleText(note));
+	banner_->setVisible(!note.isEmpty());
 
 	// A new binary since the last poll: the rows are entirely different content, so
 	// reset the model rather than diff counts against the previous binary's rows.
 	const uint64_t gen = session_->decodeGeneration();
 	if (gen != lastGen_) {
 		model_->resetRows();
+		clearHistory();   // its rows were the previous binary's
+		fitAddressColumn();
 		lastGen_ = gen;
 	}
 	// Append-only growth: the view keeps the rows it has and ingests just the tail.
-	model_->syncTo(static_cast<int>(session_->rowCount()));
+	model_->syncTo(static_cast<int>(std::min(session_->rowCount(), kMaxViewRows)));
 }
 
-void DisassemblyPane::navigateTo(uint64_t vaddr) {
-	if (!session_) return;
+void DisassemblyPane::fitAddressColumn() {
+	// 8 digits at least; a 64-bit image base makes them 9 and up.
+	uint64_t top = 0;
+	for (const SectionInfo& s : session_->sections())
+		if (s.kind == SectionKind::Text) top = std::max(top, s.vaddr + s.size);
+	const qsizetype digits = std::max<qsizetype>(8, QString::number(top, 16).size());
+	view_->setColumnWidth(ColAddress, QFontMetrics(monoFont()).horizontalAdvance(
+		QStringLiteral("0x") + QString(digits, QLatin1Char('0'))) + kCellPadding);
+}
+
+bool DisassemblyPane::navigateTo(uint64_t vaddr) {
+	if (!session_ || model_->rowCount() == 0) return false;
+	const std::size_t at = rowIndexFor(vaddr);
+	if (!session_->rowContains(at, vaddr)) return false;
+	jumpTo(static_cast<int>(at), here());
+	return true;
+}
+
+void DisassemblyPane::commitEditor() {
+	view_->setFocus(Qt::OtherFocusReason);   // the editor commits when it loses focus
+}
+
+std::size_t DisassemblyPane::rowIndexFor(uint64_t vaddr) const {
 	// Only rows the view knows about (rowCount) are navigable; row vaddrs are read
 	// through to the core.
 	const std::size_t shown = static_cast<std::size_t>(model_->rowCount());
-	if (shown == 0) return;
 	auto at = [this](std::size_t i) { return session_->rowVaddr(i); };
 	// First index in [lo, hi) where `pred` turns false; pred must be true-then-false.
 	auto split = [](std::size_t lo, std::size_t hi, auto pred) {
@@ -293,7 +347,7 @@ void DisassemblyPane::navigateTo(uint64_t vaddr) {
 	std::size_t best = 0, start = 0;
 	uint64_t bestVaddr = 0;
 	for (const SectionInfo& s : session_->sections()) {
-		if (s.name != ".text" || start >= shown) continue;
+		if (s.kind != SectionKind::Text || start >= shown) continue;
 		const std::size_t end = split(start, shown, [&](std::size_t i) {
 			return at(i) >= s.vaddr && at(i) - s.vaddr < s.size;
 		});
@@ -301,11 +355,110 @@ void DisassemblyPane::navigateTo(uint64_t vaddr) {
 		if (k > start && at(k - 1) >= bestVaddr) { best = k - 1; bestVaddr = at(best); }
 		start = end;
 	}
-	const int row = static_cast<int>(best);
+	return best;
+}
 
+void DisassemblyPane::showRow(int row) {
 	view_->selectRow(row);
 	view_->scrollTo(model_->index(row, ColInstruction), QAbstractItemView::PositionAtCenter);
 	view_->setFocus(Qt::OtherFocusReason);
+}
+
+void DisassemblyPane::jumpTo(int row, Location from) {
+	// Going nowhere new (a goto to the selected row, a jump to itself) is no step.
+	if (from.row != row) {
+		back_.push_back(from);
+		if (back_.size() > kMaxHistory) back_.erase(back_.begin());
+		forward_.clear();
+		emit historyChanged();
+	}
+	showRow(row);
+}
+
+DisassemblyPane::Location DisassemblyPane::here() const {
+	const QModelIndexList selected = view_->selectionModel()->selectedRows();
+	return {selected.isEmpty() ? -1 : selected.first().row(), view_->verticalScrollBar()->value()};
+}
+
+void DisassemblyPane::restore(const Location& at) {
+	if (at.row >= 0 && at.row < model_->rowCount()) view_->selectRow(at.row);
+	else view_->clearSelection();
+	// After selectRow(), which scrolls the row into view on its own.
+	view_->verticalScrollBar()->setValue(at.scroll);
+	view_->setFocus(Qt::OtherFocusReason);
+}
+
+void DisassemblyPane::goBack() {
+	if (back_.empty()) return;
+	forward_.push_back(here());
+	restore(back_.back());
+	back_.pop_back();
+	emit historyChanged();
+}
+
+void DisassemblyPane::goForward() {
+	if (forward_.empty()) return;
+	back_.push_back(here());
+	restore(forward_.back());
+	forward_.pop_back();
+	emit historyChanged();
+}
+
+void DisassemblyPane::clearHistory() {
+	if (back_.empty() && forward_.empty()) return;
+	back_.clear();
+	forward_.clear();
+	emit historyChanged();
+}
+
+bool DisassemblyPane::followBranch(int row) {
+	if (!session_ || row < 0 || row >= model_->rowCount()) return false;
+	const auto i = static_cast<std::size_t>(row);
+	const uint64_t target = session_->rowTarget(i);
+	if (target == 0) return false;   // not a branch, or an indirect one
+
+	// Exact hits only: the nearest row below the target would be the wrong
+	// instruction, and a PLT stub (or any section the sweep skipped) has no row.
+	const std::size_t at = rowIndexFor(target);
+	const bool found = session_->rowVaddr(at) == target;
+	// Back comes home to the branch itself, which the swallowed click never selected.
+	if (found) jumpTo(static_cast<int>(at), {row, view_->verticalScrollBar()->value()});
+	emit branchFollowed(target, session_->rowFlow(i) == Instruction::Flow::Call, found);
+	return true;
+}
+
+bool DisassemblyPane::eventFilter(QObject* watched, QEvent* event) {
+	if (watched != view_->viewport()) return QWidget::eventFilter(watched, event);
+
+	switch (event->type()) {
+	case QEvent::MouseButtonPress:
+	case QEvent::MouseButtonDblClick: {
+		const auto* mouse = static_cast<QMouseEvent*>(event);
+		if (mouse->button() != Qt::LeftButton || !(mouse->modifiers() & Qt::ControlModifier)) break;
+		// A double-click's second press lands on whatever row the first one scrolled
+		// under the cursor, so it neither follows nor edits.
+		if (event->type() == QEvent::MouseButtonDblClick
+			|| followBranch(view_->indexAt(mouse->position().toPoint()).row())) {
+			swallowClick_ = true;
+			return true;
+		}
+		break;
+	}
+	// The rest of a followed click. The view never saw its press, and a drag or
+	// release handled now would select, or start editing, the row now under the cursor.
+	case QEvent::MouseMove:
+		if (swallowClick_ && (static_cast<QMouseEvent*>(event)->buttons() & Qt::LeftButton)) return true;
+		break;
+	case QEvent::MouseButtonRelease:
+		if (swallowClick_ && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+			swallowClick_ = false;
+			return true;
+		}
+		break;
+	default:
+		break;
+	}
+	return QWidget::eventFilter(watched, event);
 }
 
 } // namespace gui

@@ -59,21 +59,29 @@ std::vector<RegistersPane::Row> RegistersPane::build() const {
 	return rows;
 }
 
+const std::vector<RegistersPane::Row>& RegistersPane::rows() {
+	// The values only change with the binary: nothing executes yet.
+	const uint64_t gen = s_.loaded() ? s_.decodeGeneration() : 0;
+	if (rowsGen_ != gen) { rows_ = build(); rowsGen_ = gen; }
+	total_ = rows_.size();
+	return rows_;
+}
+
 ScrollState RegistersPane::scroll() const {
 	return {total_, top_, static_cast<size_t>(vp_.rows())};
 }
 
 bool RegistersPane::onEvent(const Event& e) {
-	const std::vector<Row> rows = build();
-	total_ = rows.size();
+	const std::vector<Row>& rows = this->rows();
 	if (moveRows(e, cursor_, total_, vp_.rows())) return true;
 	if (cursor_ >= rows.size()) return false;
 	const Row& row = rows[cursor_];
 	if (row.category >= 0) {
 		bool& open = open_[row.category];
-		if (e == Event::Return || e == Event::Character(' ')) { open = !open; return true; }
-		if (e == Event::ArrowRight) { open = true; return true; }
-		if (e == Event::ArrowLeft) { open = false; return true; }
+		auto set = [&](bool value) { open = value; rowsGen_ = ~0ull; return true; };
+		if (e == Event::Return || e == Event::Character(' ')) return set(!open);
+		if (e == Event::ArrowRight) return set(true);
+		if (e == Event::ArrowLeft) return set(false);
 	} else if (e == Event::ArrowLeft) {
 		while (cursor_ > 0 && rows[cursor_].category < 0) --cursor_;   // up to the group
 		return true;
@@ -82,19 +90,23 @@ bool RegistersPane::onEvent(const Event& e) {
 }
 
 bool RegistersPane::click(int, int y) {
-	const std::vector<Row> rows = build();
+	const std::vector<Row>& rows = this->rows();
 	size_t i = 0;
 	if (!rowAt(vp_, y, top_, i) || i >= rows.size()) return false;
 	cursor_ = i;
-	if (rows[i].category >= 0) open_[rows[i].category] = !open_[rows[i].category];
+	if (rows[i].category >= 0) {
+		open_[rows[i].category] = !open_[rows[i].category];
+		rowsGen_ = ~0ull;
+	}
 	return true;
 }
 
 Element RegistersPane::render(bool focused) {
 	const Glyphs& g = t_.g();
-	const std::vector<Row> rows = build();
-	total_ = rows.size();
+	const std::vector<Row>& rows = this->rows();
 	follow(cursor_, top_, total_, vp_.rows());
+	// What is left of the dock after the indent and the name column.
+	const std::size_t valueWidth = static_cast<std::size_t>(std::max(1, vp_.cols(32) - 10));
 	const Role cap = focused ? Role::Muted : Role::Faint;
 
 	Elements out;
@@ -119,7 +131,7 @@ Element RegistersPane::render(bool focused) {
 		} else {
 			line = hbox({
 				text("   "), fixed(t_.ink(r.name, sel ? Role::Bright : Role::Muted), 7),
-				t_.ink(r.value, sel ? Role::AccentText : Role::Text), filler(),
+				t_.ink(clip(r.value, valueWidth, g.clip), sel ? Role::AccentText : Role::Text), filler(),
 			});
 		}
 		if (sel) line = line | t_.bg(Role::AccentBg);

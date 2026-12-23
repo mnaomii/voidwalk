@@ -1,5 +1,11 @@
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
 #include "tui/ui.hpp"
 
+#include "cli/term_safe.hpp"
+#include "tui/completion.hpp"
 #include "tui/panes/panes.hpp"
 #include "tui/theme/palette.hpp"
 #include "tui/widgets.hpp"
@@ -9,11 +15,11 @@
 #include "ftxui/component/event.hpp"
 #include "ftxui/component/screen_interactive.hpp"
 #include "ftxui/dom/elements.hpp"
+#include "ftxui/screen/string.hpp"
 #include "ftxui/screen/terminal.hpp"
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -47,20 +53,9 @@ struct Menu {
 	std::vector<MenuItem> items;
 };
 
-struct Completion {
-	std::string path;
-	bool dir = false;
-	uintmax_t size = 0;
-};
-
 MenuItem sep() { MenuItem m; m.separator = true; return m; }
 
 Decorator when(bool on, Decorator d) { return on ? d : Decorator(nothing); }
-
-std::string lower(std::string s) {
-	for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-	return s;
-}
 
 std::string trim(const std::string& s) {
 	const auto a = s.find_first_not_of(" \t\r\n");
@@ -76,31 +71,20 @@ std::string unquote(const std::string& raw) {
 	return s;
 }
 
-std::string expandHome(const std::string& p) {
-	if (p == "~" || p.rfind("~/", 0) == 0) {
-		const char* home = std::getenv("HOME");
-		if (!home) home = std::getenv("USERPROFILE");
-		if (home) return std::string(home) + p.substr(1);
-	}
-	return p;
-}
-
 std::string humanSize(uintmax_t b) {
 	if (b < 1024) return std::to_string(b) + " B";
 	return std::to_string((b + 1023) / 1024) + " KiB";
 }
 
-// The Qt dialog's "Executables (*.exe *.dll *.so *.elf *.bin)" filter, widened by
-// one rule so it is usable on Unix: extensionless files with the exec bit.
-bool looksExecutable(const fs::path& p) {
-	const std::string ext = lower(p.extension().string());
-	if (ext == ".exe" || ext == ".dll" || ext == ".so" || ext == ".elf" || ext == ".bin") return true;
-	if (p.filename().string().find(".so.") != std::string::npos) return true;
-	std::error_code ec;
-	const auto st = fs::status(p, ec);
-	if (ec) return false;
-	return ext.empty() && (st.permissions() & fs::perms::owner_exec) != fs::perms::none;
-}
+// Alt+Left / Alt+Right as xterm-style terminals send them; FTXUI names only the
+// Ctrl forms.
+const Event kAltLeft = Event::Special("\x1B[1;3D");
+const Event kAltRight = Event::Special("\x1B[1;3C");
+
+// Below these the layout gives ground: the dock, then the sidebar, go (both can be
+// brought back); below the minimum there is only a hint.
+constexpr int kMinWidth = 60, kMinHeight = 16;
+constexpr int kSidebarFits = 90, kDockFits = 120, kFullToolbar = 128;
 
 int altMenu(const Event& e) {
 	if (e == Event::AltF) return 0;
@@ -118,19 +102,19 @@ int altMenu(const Event& e) {
 // is capturing text, global shortcuts, then the focused pane.
 class AppView : public ComponentBase {
 public:
-	AppView(Session& session, ScreenInteractive& screen)
-		: s_(session), screen_(screen), t_(Theme::ansi16()),
+	AppView(Session& session, ScreenInteractive& screen, std::function<Dimensions()> terminalSize)
+		: s_(session), screen_(screen), terminalSize_(std::move(terminalSize)), t_(Theme::ansi16()),
 		  disasm_(session, t_), symbols_(session, t_), regs_(session, t_),
 		  stack_(session, t_), memory_(session, t_) {
-		symbols_.onNavigate = [this](uint64_t vaddr) {
-			disasm_.navigateTo(vaddr);
-			focus_ = Focus::Disassembly;
-			s_.setStatus("Jumped to " + hex0x(vaddr, 8));
-		};
+		symbols_.onNavigate = [this](uint64_t vaddr) { jump(vaddr); };
 		symbols_.onMemory = [this](uint64_t offset) {
 			memoryOn_ = true;
-			memory_.gotoOffset(offset);
-			s_.setStatus("Showing file offset " + hex0x(offset, 8));
+			if (memory_.gotoOffset(offset)) s_.setStatus("Showing file offset " + hex0x(offset, 8));
+		};
+		disasm_.onFollow = [this](uint64_t target, bool call, bool found) {
+			// Only a call target is known to start a function; a jump's is just an address.
+			const std::string name = call ? Session::functionName(target, s_.entryPoint()) : hex0x(target, 8);
+			s_.setStatus(found ? "Jumped to " + name : name + " is not in the decoded code.");
 		};
 		buildMenus();
 	}
@@ -139,6 +123,22 @@ public:
 	bool ticking() const { return ticking_.load(std::memory_order_relaxed); }
 
 	Element OnRender() override {
+		if (opening_ && !s_.isOpening()) finishOpen();
+		size_ = terminalSize_();
+		Element screen;
+		if (!changed_) {
+			try { screen = frame(); }
+			catch (const voidwalk::FileChanged&) { changed_ = true; }
+		}
+		if (changed_) {
+			hits_ = Hits{};
+			screen = changedNotice();
+		}
+		if (showOpen_ && !tooSmall()) screen = dbox({ screen | dim, openDialog() | clear_under | center });
+		return screen;
+	}
+
+	Element frame() {
 		// decode() runs on a worker: re-derive the feeds each frame while it fills in,
 		// plus once after it finishes so the final rows and any note land.
 		if (s_.isDecoding() || refreshedGen_ != s_.decodeGeneration()) {
@@ -146,26 +146,42 @@ public:
 			s_.refresh();
 			if (done) refreshedGen_ = s_.decodeGeneration();
 		}
-		ticking_.store(refreshedGen_ != s_.decodeGeneration(), std::memory_order_relaxed);
+		ticking_.store(opening_ || refreshedGen_ != s_.decodeGeneration(), std::memory_order_relaxed);
+		fitDocks();
 		validateFocus();
 		hits_ = Hits{};   // anything not drawn this frame cannot be clicked
+		if (tooSmall()) return smallNotice();
 
 		Elements rows = { menuBar(), toolBar(), rule(t_), body() | yflex };
 		if (memoryOn_) {
 			rows.push_back(rule(t_));
-			rows.push_back(memory_.render(focus_ == Focus::Memory) | size(HEIGHT, EQUAL, 9) | reflect(hits_.pane[idx(Focus::Memory)]));
+			const int memoryRows = std::clamp(size_.dimy / 4, 4, 9);
+			rows.push_back(memory_.render(focus_ == Focus::Memory) | size(HEIGHT, EQUAL, memoryRows) | reflect(hits_.pane[idx(Focus::Memory)]));
 		}
 		rows.push_back(rule(t_));
 		rows.push_back(statusBar());
 		Element screen = vbox(std::move(rows));
 
 		if (menuOpen_ >= 0) screen = dbox({ screen, menuOverlay() });
-		if (showOpen_) screen = dbox({ screen | dim, openDialog() | clear_under | center });
 		return screen;
 	}
 
 	bool OnEvent(Event e) override {
 		if (e == Event::Custom) return false;
+		// The notice stays behind the Open dialog, so the dialog's keys go there.
+		if (changed_ && !showOpen_) return onChangedEvent(e);
+		try {
+			if (!changed_) checkDisk();
+			return changed_ && !showOpen_ ? true : handle(e);
+		}
+		catch (const voidwalk::FileChanged&) { changed_ = true; return true; }
+	}
+
+	bool handle(Event& e) {
+		if (tooSmall()) {   // nothing is on screen to act on: only quitting works
+			if (e == Event::CtrlQ || e == Event::Character('q')) { screen_.ExitLoopClosure()(); return true; }
+			return false;
+		}
 		if (e.is_mouse()) return onMouse(e.mouse());
 		if (showOpen_) return onOpenEvent(e);
 		if (menuOpen_ >= 0) return onMenuEvent(e);
@@ -203,6 +219,8 @@ public:
 		}
 
 		if (e == Event::CtrlG || e == Event::Character('g')) { gotoActive_ = true; goto_.set(""); return true; }
+		if (e == kAltLeft || e == Event::Character('-')) { back(); return true; }
+		if (e == kAltRight || e == Event::Character('=')) { forward(); return true; }
 		if (e == Event::Character('/') && sidebarOn_) {
 			focus_ = Focus::Symbols;
 			symbols_.beginFilter();
@@ -229,7 +247,102 @@ private:
 		Box welcome = kNone, comps = kNone, openBtn = kNone, cancelBtn = kNone, fileType = kNone;
 	};
 
+	// --- size ------------------------------------------------------------------
+	bool tooSmall() const { return size_.dimx < kMinWidth || size_.dimy < kMinHeight; }
+
+	// Only on crossing a threshold, so that Ctrl+B and the View menu still decide
+	// in between.
+	void fitDocks() {
+		if (const bool narrow = size_.dimx < kSidebarFits; narrow != noSidebar_) {
+			noSidebar_ = narrow;
+			sidebarOn_ = !narrow;
+		}
+		if (const bool narrow = size_.dimx < kDockFits; narrow != noDock_) {
+			noDock_ = narrow;
+			regsOn_ = stackOn_ = !narrow;
+		}
+	}
+
+	Element smallNotice() {
+		const std::string size = std::to_string(size_.dimx) + "x" + std::to_string(size_.dimy);
+		return vbox({
+			filler(),
+			t_.ink("Terminal too small: " + size, Role::Bright) | hcenter,
+			t_.ink("voidwalk needs " + std::to_string(kMinWidth) + "x" + std::to_string(kMinHeight) + ".", Role::Muted) | hcenter,
+			t_.ink("q quits.", Role::Faint) | hcenter,
+			filler(),
+		});
+	}
+
+	// --- the file changed under us ---------------------------------------------
+	// Shown instead of the panes: they would read bytes that are gone, or no longer
+	// match the rows. Esc goes back to them; a truncated file brings it up again.
+	Element changedNotice() {
+		return vbox({
+			filler(),
+			t_.ink("The file changed on disk.", Role::Bright) | hcenter,
+			t_.ink(clip(cli::termSafe(s_.filePath()), static_cast<size_t>(std::max(8, size_.dimx - 2)), t_.g().clip), Role::Muted) | hcenter,
+			openFailed_ || opening_ ? t_.ink(clip(cli::termSafe(s_.status()), static_cast<size_t>(std::max(8, size_.dimx - 2)), t_.g().clip), Role::Breakpoint) | hcenter : text(""),
+			t_.ink("r reload   o open another   Esc keep looking   q quit", Role::Text) | hcenter,
+			filler(),
+		});
+	}
+
+	bool onChangedEvent(const Event& e) {
+		if (e == Event::CtrlQ || e == Event::Character('q')) screen_.ExitLoopClosure()();
+		else if (e == Event::Character('r')) startOpen(s_.filePath());
+		else if (e == Event::Character('o')) beginOpen("");
+		else if (e == Event::Escape) { changed_ = false; ignoreChange_ = true; openFailed_ = false; }
+		else return false;
+		return true;
+	}
+
+	// A stat() at most once a second, and only when the user does something.
+	void checkDisk() {
+		const auto now = std::chrono::steady_clock::now();
+		if (ignoreChange_ || opening_ || now - checkedAt_ < std::chrono::seconds(1)) return;
+		checkedAt_ = now;
+		changed_ = s_.changedOnDisk();
+	}
+
+	// --- opening ---------------------------------------------------------------
+	// The header parse runs on the Session's worker; frame() collects it.
+	void startOpen(const std::string& path) {
+		s_.beginOpen(path);
+		opening_ = true;
+		openFailed_ = false;
+		ticking_.store(true, std::memory_order_relaxed);
+		s_.setStatus("Opening " + path + t_.g().ellipsis);
+	}
+
+	void finishOpen() {
+		opening_ = false;
+		if (s_.finishOpen()) {
+			showOpen_ = false;
+			changed_ = false;
+			openFailed_ = false;
+			ignoreChange_ = false;
+			focus_ = Focus::Disassembly;
+		} else {
+			openFailed_ = true;   // finishOpen put the reason in status()
+		}
+	}
+
+	void cancelOpen() {
+		if (!opening_) return;
+		s_.cancelOpen();
+		opening_ = false;
+		s_.setStatus("Open cancelled.");
+	}
+
 	// --- actions ---------------------------------------------------------------
+	// Goto and symbol jumps: the cursor stays put when the address has no row.
+	void jump(uint64_t vaddr) {
+		focus_ = Focus::Disassembly;
+		if (disasm_.navigateTo(vaddr)) { s_.setStatus("Jumped to " + hex0x(vaddr, 8)); return; }
+		s_.setStatus(hex0x(vaddr, 8) + " is not in the decoded code" + (s_.isDecoding() ? " (still decoding)." : "."));
+	}
+
 	void stub(const std::string& name) {
 		s_.setStatus(name + ": not implemented yet " + t_.g().dash + " the execution engine is WIP.");
 	}
@@ -237,6 +350,10 @@ private:
 	void settings() {
 		s_.setStatus("Settings: not available in the terminal yet " + std::string(t_.g().dash) + " change them in the GUI.");
 	}
+
+	// Disassembly history; the pane shows where it lands, so it takes focus.
+	void back() { if (disasm_.goBack()) focus_ = Focus::Disassembly; }
+	void forward() { if (disasm_.goForward()) focus_ = Focus::Disassembly; }
 
 	void runTool(int i) { if (tools_[static_cast<size_t>(i)]) tools_[static_cast<size_t>(i)](); }
 
@@ -253,15 +370,19 @@ private:
 	bool onToolbarEvent(const Event& e) {
 		const int d = e == Event::ArrowLeft ? -1 : (e == Event::ArrowRight ? 1 : 0);
 		if (d) {
-			do toolSel_ = (toolSel_ + kTools + d) % kTools; while (!tools_[static_cast<size_t>(toolSel_)]);
+			do toolSel_ = (toolSel_ + kTools + d) % kTools; while (!tools_[static_cast<size_t>(toolSel_)] || toolHidden(toolSel_));
 			return true;
 		}
 		if (e == Event::Return || e == Event::Character(' ')) { runTool(toolSel_); return true; }
 		return false;
 	}
 
+	// A narrow toolbar drops the debugger stubs; the Debug menu still has them.
+	bool toolHidden(int i) const { return size_.dimx < kFullToolbar && i >= TStepInto && i <= TRecompile; }
+
 	// Left press: menus, toolbar, dock tabs, then the pane under the cursor (which
-	// takes focus). Wheel: focus the pane under the cursor and move 3 rows a notch.
+	// takes focus; Ctrl on a call or jump in the disassembly follows it). Wheel:
+	// focus the pane under the cursor and move 3 rows a notch.
 	bool onMouse(const Mouse& m) {
 		const bool press = m.button == Mouse::Left && m.motion == Mouse::Pressed;
 		const int wheel = m.button == Mouse::WheelUp ? -1 : (m.button == Mouse::WheelDown ? 1 : 0);
@@ -269,18 +390,20 @@ private:
 		auto in = [&m](const Box& b) { return b.Contain(m.x, m.y); };
 
 		if (showOpen_) {
+			if (opening_) {   // only Cancel works meanwhile
+				if (press && in(hits_.cancelBtn)) { cancelOpen(); showOpen_ = false; }
+				return true;
+			}
 			if (wheel) {
-				if (wheel < 0 && compSel_ > 0) --compSel_;
-				if (wheel > 0 && compSel_ + 1 < comps_.size()) ++compSel_;
+				if (wheel < 0 && compSel_ > 0) pickCompletion(compSel_ - 1);
+				if (wheel > 0 && compSel_ + 1 < comps_.size()) pickCompletion(compSel_ + 1);
 			} else if (in(hits_.comps)) {
 				constexpr size_t kShown = 5;
 				const size_t i = (compSel_ >= kShown ? compSel_ - kShown + 1 : 0) + static_cast<size_t>(m.y - hits_.comps.y_min);
 				if (i >= comps_.size()) return true;
-				if (i != compSel_) { compSel_ = i; return true; }
-				const Completion c = comps_[i];   // clicking the selected entry opens it
-				openPath_.set(c.path);
-				refreshCompletions();
-				if (!c.dir) submitOpen();
+				if (i != compSel_) { pickCompletion(i); return true; }
+				pickCompletion(i);   // clicking the selected entry opens it
+				submitOpen();
 			}
 			else if (in(hits_.openBtn)) submitOpen();
 			else if (in(hits_.cancelBtn)) showOpen_ = false;
@@ -320,7 +443,7 @@ private:
 			focus_ = f;
 			if (wheel)
 				for (int k = 0; k < 3; ++k) p->onEvent(wheel < 0 ? Event::ArrowUp : Event::ArrowDown);
-			else
+			else if (!(m.control && f == Focus::Disassembly && disasm_.followBranch(m.y)))
 				p->click(m.x, m.y);
 			return true;
 		}
@@ -332,73 +455,62 @@ private:
 		const std::string raw = trim(goto_.value);
 		if (raw.empty()) return;
 		// Hex either way, as MainWindow::onGotoSubmitted: "401000", "0x401000".
-		const std::string digits = (raw.rfind("0x", 0) == 0 || raw.rfind("0X", 0) == 0) ? raw.substr(2) : raw;
-		try {
-			size_t used = 0;
-			const uint64_t vaddr = std::stoull(digits, &used, 16);
-			if (used != digits.size()) throw 0;
-			disasm_.navigateTo(vaddr);
-			focus_ = Focus::Disassembly;
-		} catch (...) {
-			s_.setStatus("\"" + raw + "\" is not a hex address.");
-		}
+		uint64_t vaddr = 0;
+		if (parseHex(raw, vaddr)) jump(vaddr);
+		else s_.setStatus("\"" + raw + "\" is not a hex address.");
 	}
 
 	void beginOpen(const std::string& seed) {
 		showOpen_ = true;
 		openFailed_ = false;
 		openPath_.set(seed);
+		completions_.reset();
 		refreshCompletions();
 	}
 
 	void refreshCompletions() {
-		comps_.clear();
+		comps_ = completions_.match(unquote(openPath_.value), execsOnly_);
 		compSel_ = 0;
-		const std::string typed = unquote(openPath_.value);
-		const auto slash = typed.find_last_of("/\\");
-		const std::string base = slash == std::string::npos ? std::string() : typed.substr(0, slash + 1);
-		const std::string prefix = slash == std::string::npos ? typed : typed.substr(slash + 1);
-		std::error_code ec;
-		fs::directory_iterator it(expandHome(base.empty() ? "." : base), fs::directory_options::skip_permission_denied, ec);
-		if (ec) return;
-		for (; it != fs::directory_iterator(); it.increment(ec)) {
-			if (ec) break;
-			const std::string name = it->path().filename().string();
-			if (name.rfind(prefix, 0) != 0) continue;
-			if (!name.empty() && name[0] == '.' && (prefix.empty() || prefix[0] != '.')) continue;
-			std::error_code e2;
-			const bool isDir = it->is_directory(e2);
-			if (!isDir) {
-				if (!it->is_regular_file(e2)) continue;
-				if (execsOnly_ && !looksExecutable(it->path())) continue;
-			}
-			uintmax_t sz = 0;
-			if (!isDir) { sz = it->file_size(e2); if (e2) sz = 0; }
-			comps_.push_back({base + name + (isDir ? "/" : ""), isDir, sz});
-			if (comps_.size() >= 500) break;
-		}
-		std::sort(comps_.begin(), comps_.end(), [](const Completion& a, const Completion& b) { return a.path < b.path; });
+		compPicked_ = false;
 	}
 
+	// The user moved to an entry: now Enter means that one.
+	void pickCompletion(size_t i) {
+		compSel_ = i;
+		compPicked_ = true;
+	}
+
+	// Enter opens what was typed. A completion stands in for it only when the user
+	// moved to one (or Tab wrote it into the field): a mistyped path used to open
+	// the first file that started the same.
 	void submitOpen() {
-		const std::string typed = unquote(openPath_.value);
-		std::string target = typed;
 		std::error_code ec;
-		if (typed.empty() || !fs::is_regular_file(expandHome(typed), ec)) {
-			if (!comps_.empty()) {
-				const Completion c = comps_[compSel_];
-				if (c.dir) { openPath_.set(c.path); refreshCompletions(); return; }
-				target = c.path;
-			}
-			else if (typed.empty()) return;
+		auto isFile = [&ec](const std::string& p) {
+			try { return std::filesystem::is_regular_file(expandHome(p), ec); }
+			catch (const std::exception&) { return false; }   // not a name this system can convert
+		};
+		auto isDir = [&ec](const std::string& p) {
+			try { return std::filesystem::is_directory(expandHome(p), ec); }
+			catch (const std::exception&) { return false; }
+		};
+		auto enter = [this](const std::string& dir) { openPath_.set(dir); refreshCompletions(); };
+
+		// As written first: a completed name may end in a space or a quote.
+		std::string target = openPath_.value;
+		if (!isFile(target)) target = unquote(openPath_.value);
+		if (compPicked_ && compSel_ < comps_.size()) {
+			const Completion c = comps_[compSel_];
+			if (c.dir) { enter(c.path); return; }
+			target = c.path;
 		}
-		if (s_.open(expandHome(target))) {
-			showOpen_ = false;
-			openFailed_ = false;
-			focus_ = Focus::Disassembly;
-		} else {
-			openFailed_ = true;   // Session::open put the reason in status()
+		if (target.empty()) return;
+		if (!isFile(target)) {
+			if (isDir(target) && target.back() != '/' && target.back() != '\\') { enter(target + "/"); return; }
+			s_.setStatus(isDir(target) ? "Pick a file in " + target : "No such file: " + target);
+			openFailed_ = true;
+			return;
 		}
+		startOpen(expandHome(target));
 	}
 
 	// --- focus -----------------------------------------------------------------
@@ -463,7 +575,9 @@ private:
 			            item("Pause", "", st("Pause")), item("Reset", "", st("Reset")) }},
 			// Enabled in Qt once an instruction is edited; the TUI has no editor yet.
 			{"Edit", { item("Recompile", "", nullptr, [] { return false; }) }},
-			{"View", { item("Symbol Sidebar", "Ctrl+B", [this] { sidebarOn_ = !sidebarOn_; }, nullptr, [this] { return sidebarOn_; }), sep(),
+			{"View", { item("Back", "Alt+Left", [this] { back(); }, [this] { return disasm_.canGoBack(); }),
+			           item("Forward", "Alt+Right", [this] { forward(); }, [this] { return disasm_.canGoForward(); }), sep(),
+			           item("Symbol Sidebar", "Ctrl+B", [this] { sidebarOn_ = !sidebarOn_; }, nullptr, [this] { return sidebarOn_; }), sep(),
 			           item("Registers", "", [this] { regsOn_ = !regsOn_; }, nullptr, [this] { return regsOn_; }),
 			           item("Stack", "", [this] { stackOn_ = !stackOn_; }, nullptr, [this] { return stackOn_; }),
 			           item("Memory", "", [this] { memoryOn_ = !memoryOn_; }, nullptr, [this] { return memoryOn_; }) }},
@@ -509,14 +623,20 @@ private:
 	}
 
 	bool onOpenEvent(const Event& e) {
-		if (e == Event::Escape) { showOpen_ = false; return true; }
+		if (e == Event::Escape) { cancelOpen(); showOpen_ = false; return true; }
+		if (opening_) return true;
 		if (e == Event::Return) { submitOpen(); return true; }
 		if (e == Event::Tab) {
 			if (!comps_.empty()) { openPath_.set(comps_[compSel_].path); refreshCompletions(); }
 			return true;
 		}
-		if (e == Event::ArrowUp) { if (compSel_ > 0) --compSel_; return true; }
-		if (e == Event::ArrowDown) { if (compSel_ + 1 < comps_.size()) ++compSel_; return true; }
+		if (e == Event::ArrowUp) { if (compSel_ > 0) pickCompletion(compSel_ - 1); return true; }
+		// The first Down takes the highlighted entry, the next ones move.
+		if (e == Event::ArrowDown) {
+			if (!compPicked_ && !comps_.empty()) pickCompletion(compSel_);
+			else if (compSel_ + 1 < comps_.size()) pickCompletion(compSel_ + 1);
+			return true;
+		}
 		if (e == Event::CtrlT) { execsOnly_ = !execsOnly_; refreshCompletions(); return true; }
 		if (openPath_.handle(e)) { openFailed_ = false; refreshCompletions(); }
 		return true;   // modal
@@ -535,7 +655,18 @@ private:
 			row.push_back(text(" "));
 		}
 		row.push_back(filler());
-		row.push_back(t_.ink(s_.loaded() ? std::string("voidwalk ") + t_.g().dash + " " + s_.filePath() : "voidwalk", Role::Faint));
+		// The menus take about 33 cells; the path gets the rest, and keeps its end
+		// (the file name) when it does not fit.
+		std::string path = cli::termSafe(s_.filePath());
+		const int room = std::max(8, size_.dimx - 48);
+		if (string_width(path) > room) {
+			std::vector<std::string> cells = Utf8ToGlyphs(path);
+			size_t from = cells.size() - static_cast<size_t>(room - 3);
+			while (from < cells.size() && cells[from].empty()) ++from;
+			path = t_.g().ellipsis;
+			for (; from < cells.size(); ++from) path += cells[from];
+		}
+		row.push_back(t_.ink(s_.loaded() ? std::string("voidwalk ") + t_.g().dash + " " + path : "voidwalk", Role::Faint));
 		row.push_back(text(" "));
 		return hbox(std::move(row));
 	}
@@ -543,7 +674,8 @@ private:
 	Element toolBar() {
 		const Glyphs& g = t_.g();
 		const bool loaded = s_.loaded();
-		const bool hints = Terminal::Size().dimx >= 132;   // F-key hints only when they fit
+		const bool hints = size_.dimx >= 132;   // F-key hints only when they fit
+		const bool full = size_.dimx >= kFullToolbar;
 		auto bar = [&] { return t_.ink(g.v, Role::Line); };
 		auto key = [&](const char* k) { return t_.ink(k, Role::Faint); };
 		// A button: inverted while it has the toolbar focus, and hit-tested for clicks.
@@ -566,12 +698,15 @@ private:
 		};
 		int i = TStepInto;
 		for (const auto& [label, k] : acts) {
+			if (!full) break;
 			r.push_back(tb(i++, hbox({ t_.ink(label, Role::Text), hints && *k ? hbox({ text(" "), key(k) }) : text("") })));
 			r.push_back(text("  "));
 		}
-		r.push_back(bar());
-		r.push_back(text("  "));
-		r.push_back(tb(TRecompile, t_.ink("Recompile", Role::Ghost)));
+		if (full) {
+			r.push_back(bar());
+			r.push_back(text("  "));
+			r.push_back(tb(TRecompile, t_.ink("Recompile", Role::Ghost)));
+		}
 		r.push_back(filler());
 		Element gotoInner = gotoActive_
 			? goto_.render(t_, "", true, 17)
@@ -657,12 +792,19 @@ private:
 
 	Element statusBar() {
 		const Glyphs& g = t_.g();
-		Elements r = { text(" "), t_.ink(s_.status(), Role::Muted), filler() };
+		std::string count, kind;
+		if (s_.loaded()) {
+			count = " " + std::to_string(s_.rowCount()) + " instr ";
+			kind = " " + s_.format() + " " + g.dot + " " + s_.architecture() + " ";
+		}
+		// The message gives way to the counts, not the other way round.
+		const int room = std::max(1, size_.dimx - string_width(count + kind) - 4);
+		Elements r = { text(" "), t_.ink(clip(cli::termSafe(s_.status()), static_cast<size_t>(room), g.clip), Role::Muted), filler() };
 		if (s_.loaded()) {
 			r.push_back(t_.ink(g.v, Role::Line));
-			r.push_back(t_.ink(" " + std::to_string(s_.rowCount()) + " instr ", Role::Dim));
+			r.push_back(t_.ink(count, Role::Dim));
 			r.push_back(t_.ink(g.v, Role::Line));
-			r.push_back(t_.ink(" " + s_.format() + " " + g.dot + " " + s_.architecture() + " ", Role::Accent));
+			r.push_back(t_.ink(kind, Role::Accent));
 		}
 		return hbox(std::move(r));
 	}
@@ -698,7 +840,7 @@ private:
 	}
 
 	Element openDialog() {
-		constexpr int W = 70;
+		const int W = std::min(70, size_.dimx - 2);
 		const Glyphs& g = t_.g();
 		Elements r;
 		r.push_back(hbox({ text(" "), t_.ink("Open binary", Role::Bright), filler(), t_.ink("Esc", Role::Faint), text(" ") }));
@@ -708,6 +850,7 @@ private:
 			t_.ink(std::string("Tab completes ") + g.dot + " " + g.arrows + " choose " + g.dot + " Enter opens", Role::Faint) }));
 
 		constexpr size_t kShown = 5;
+		const size_t width = static_cast<size_t>(W);
 		const size_t start = compSel_ >= kShown ? compSel_ - kShown + 1 : 0;
 		Elements list;
 		for (size_t k = 0; k < kShown; ++k) {
@@ -716,16 +859,20 @@ private:
 			const Completion& c = comps_[i];
 			const bool sel = i == compSel_;
 			Element row = hbox({
-				text(" "), t_.ink(clip(c.path, W - 26, g.clip), sel ? Role::Bright : (c.dir ? Role::Accent : Role::Text)),
+				text(" "), t_.ink(clip(cli::termSafe(c.path), width - 26, g.clip), sel ? Role::Bright : (c.dir ? Role::Accent : Role::Text)),
 				filler(), t_.ink(c.dir ? "dir" : humanSize(c.size), sel ? Role::AccentText : Role::Ghost), text(" "),
 			}) | size(WIDTH, EQUAL, W - 12) | when(sel, t_.bg(Role::AccentBg));
 			list.push_back(hbox({ text("         "), row }));
 		}
 		r.push_back(vbox(std::move(list)) | reflect(hits_.comps));
-		r.push_back(openFailed_ ? hbox({ text(" "), t_.ink(s_.status(), Role::Breakpoint) }) : text(""));
+		r.push_back(openFailed_ || opening_
+			? hbox({ text(" "), t_.ink(clip(cli::termSafe(s_.status()), width - 2, g.clip), openFailed_ ? Role::Breakpoint : Role::Muted) })
+			: text(""));
 		r.push_back(hbox({
 			text(" "), t_.ink("Files of type:", Role::Muted), text(" "),
-			field(t_, hbox({ fixed(t_.ink(execsOnly_ ? "Executables (*.exe *.dll *.so *.elf *.bin)" : "All files (*)", Role::Text), 43),
+			field(t_, hbox({ fixed(t_.ink(!execsOnly_ ? "All files (*)"
+			                               : W >= 70 ? "Executables (*.exe *.dll *.so *.elf *.bin)" : "Executables", Role::Text),
+			                       W >= 70 ? 43 : 14),
 			                 t_.ink(g.drop, Role::Text) })) | reflect(hits_.fileType),
 			text(" "), t_.ink("^T", Role::Faint),
 		}));
@@ -741,6 +888,9 @@ private:
 
 	Session& s_;
 	ScreenInteractive& screen_;
+	std::function<Dimensions()> terminalSize_;
+	Dimensions size_{80, 24};
+	bool noSidebar_ = false, noDock_ = false;   // the last frame was too narrow for it
 	const Theme& t_;
 	DisassemblyPane disasm_;
 	SymbolsPane symbols_;
@@ -765,21 +915,31 @@ private:
 
 	bool showOpen_ = false;
 	bool openFailed_ = false;
+	bool opening_ = false;        // the Session is parsing a file for us
+	bool changed_ = false;        // showing changedNotice()
+	bool ignoreChange_ = false;   // the user chose to keep looking
+	std::chrono::steady_clock::time_point checkedAt_{};
 	bool execsOnly_ = true;
 	LineEdit openPath_;
+	Completions completions_;
 	std::vector<Completion> comps_;
 	size_t compSel_ = 0;
+	bool compPicked_ = false;
 
 	Box bodyBox_;
 	uint64_t refreshedGen_ = 0;
 	std::atomic<bool> ticking_{true};
 };
 
+Component makeAppView(Session& session, ScreenInteractive& screen, std::function<Dimensions()> terminalSize) {
+	return Make<AppView>(session, screen, std::move(terminalSize));
+}
+
 UI::UI(Session session) : session_(std::move(session)) {}
 
 int UI::start() {
 	auto screen = ScreenInteractive::Fullscreen();
-	auto app = Make<AppView>(session_, screen);
+	auto app = Make<AppView>(session_, screen, Terminal::Size);
 
 	// FTXUI redraws only on events and the decode worker produces none. Post one
 	// ~10x/s while a decode is unfinished (and once at start, so the panes size

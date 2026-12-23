@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <cstring>
 #include <stdexcept>
@@ -23,8 +24,8 @@ namespace voidwalk {
 // Threading: const after construction. Concurrent reads from any number of
 // threads are safe; there are no writes.
 
-// Thrown by a read when the file shrank on disk after it was mapped (POSIX: the
-// read hit SIGBUS). A runtime_error, so the decoders' length_error catch - "the
+// Thrown by a read when the mapped bytes are gone: the file shrank on disk (POSIX: the
+// read hit SIGBUS) or its share vanished (Windows: an in-page error). A runtime_error, so the decoders' length_error catch - "the
 // instruction is truncated" - lets it through to the frontends, which exit.
 struct FileChanged : std::runtime_error { using std::runtime_error::runtime_error; };
 
@@ -37,6 +38,15 @@ private:
 	// max file size in bytes from metadata
 	size_t fileSize;
 
+	// What changedOnDisk() compares: the file as it was when it was opened.
+	struct Stamp {
+		std::uintmax_t size = 0;
+		std::filesystem::file_time_type modified{};
+		bool operator==(const Stamp&) const = default;
+	};
+	std::string path_;
+	Stamp stamp_;
+	static Stamp stampOf(const std::string& path);
 
 
 public:
@@ -52,7 +62,7 @@ public:
 	T readType(uint64_t offset);
 
 
-	// Maps `filePath` read-only for the object's lifetime.
+	// Maps `filePath` (UTF-8 on every platform) read-only for the object's lifetime.
 	//
 	// Throws std::length_error if the file cannot be opened or stat'd, if it is
 	// empty, or if the mapping fails.
@@ -68,6 +78,12 @@ public:
 
 	// Size of the mapped file in bytes. Always > 0 for a constructed object.
 	size_t size() noexcept;
+
+	// True when the path no longer leads to the file as it was opened: another size or
+	// modification time, or nothing there. Rows decoded before the change may not match the
+	// bytes any more, so a frontend should offer to open the file again. One stat() per
+	// call; never throws once constructed.
+	bool changedOnDisk() const;
 
 	// Non-copyable: the mapping is owned, and the Disassembler holds a reference to
 	// it for its whole life (see Session's lifetime rule).
