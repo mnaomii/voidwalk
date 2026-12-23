@@ -1,5 +1,4 @@
 #include "gui/gui_main.hpp"
-#include "gui/theme/theme.hpp"
 #include "gui/main_window.hpp"
 
 #include "address_space.hpp"
@@ -52,11 +51,6 @@ int start(int argc, char** argv) {
 	App app(argc, argv);
 	QApplication::setApplicationName(QStringLiteral("voidwalk-gui"));
 	QApplication::setOrganizationName(QStringLiteral("voidwalk"));
-
-	// Register the bundled JetBrains Mono (:/fonts) before any widget exists, so
-	// monoFont() resolves to it. A no-op when the font resource isn't compiled in
-	// (the TTFs aren't shipped) — monoFont() then falls back to host mono fonts.
-	registerBundledFonts();
 
 	MainWindow window;
 	app.window = &window;

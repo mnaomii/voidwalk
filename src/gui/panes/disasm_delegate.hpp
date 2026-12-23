@@ -56,7 +56,7 @@ private:
 	bool isBreakpoint(int row) const;
 
 	// Per-font numbers the paint path needs on every cell, computed once per font.
-	// charWidth is set only for a fixed-pitch font (the bundled JetBrains Mono): text
+	// charWidth is set only for a fixed-pitch font (as monoFont() asks for): text
 	// is then measured by counting characters instead of shaping it, which was most
 	// of a repaint's cost. 0 means measure for real.
 	struct Metrics {
