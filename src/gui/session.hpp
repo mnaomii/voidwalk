@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -98,8 +99,24 @@ class Session : public voidwalk::Session {
 public:
 	Session() = default;
 
+	// Forgets the loaded binary, joining its decode. For a file that can no longer be
+	// read: nothing is left that would touch its mapping. A pending open goes on.
+	void close();
 
+	// A view model read hit FileChanged. Reported here rather than thrown through a
+	// paint event; MainWindow sets the handler.
+	std::function<void()> onReadFailed;
+	void readFailed() const { if (onReadFailed) onReadFailed(); }
 
+	// True when the target's instruction set has no decoder, so the rows are raw bytes.
+	bool stubDecoder() const;
+	// Bytes the raw-bytes rows cover; 0 when the rows are real instructions.
+	size_t rawByteCount() const;
+	// True when row i starts at `vaddr` or its bytes cover it.
+	bool rowContains(size_t i, uint64_t vaddr) const;
+
+	// The debugger is what would give the register file values; there is none yet.
+	bool hasRegisterValues() const { return false; }
 
 	// True when the rows are real decoded instructions, false when they are the
 	// raw-bytes fallback (unimplemented arch decoder).

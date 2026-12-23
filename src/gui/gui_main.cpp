@@ -13,18 +13,22 @@
 
 namespace {
 
-// Qt must not see an exception unwind through its event loop. A FileChanged from
-// any slot or event handler (the file shrank on disk mid-session) ends here
-// instead: report it and leave exec() normally with status 1.
+// Qt must not see an exception unwind through its event loop, so whatever a slot or
+// event handler lets through ends here: a FileChanged (the file shrank on disk
+// mid-session) drops the binary and offers a reload, anything else is reported.
 struct App : QApplication {
 	using QApplication::QApplication;
+	gui::MainWindow* window = nullptr;
 	bool notify(QObject* receiver, QEvent* event) override {
 		try { return QApplication::notify(receiver, event); }
-		catch (const voidwalk::FileChanged& e) {
-			std::cerr << "voidwalk: " << e.what();
-			exit(1);
-			return true;
+		catch (const voidwalk::FileChanged&) {
+			if (window) window->fileFailed();
 		}
+		catch (const std::exception& e) {
+			std::cerr << "voidwalk: " << e.what() << '\n';
+			if (window) window->reportError(QString::fromUtf8(e.what()));
+		}
+		return true;
 	}
 };
 
@@ -55,14 +59,19 @@ int start(int argc, char** argv) {
 	registerBundledFonts();
 
 	MainWindow window;
+	app.window = &window;
 	window.show();
 
-	// In the bundled binary argv[1] is the "--gui" mode flag, so a real file
-	// path is only present when there is an argument beyond it (argc > 2).
-	if (argc > 2)
-		window.openPath(QString::fromLocal8Bit(argv[argc - 1]));
+	// In the bundled binary argv[1] is the "--gui" mode flag, so a real file path
+	// is only present when there is an argument beyond it. arguments(), not argv:
+	// on Windows it reads the wide command line, so any file name survives.
+	const QStringList args = app.arguments();
+	if (args.size() > 2)
+		window.openPath(args.last());
 
-	return app.exec();
+	const int status = app.exec();
+	app.window = nullptr;   // the window is destroyed before the application
+	return status;
 }
 
 } // namespace gui

@@ -112,9 +112,12 @@ Element SymbolsPane::render(bool focused) {
 	const int cols = vp_.cols(22);
 
 	Elements out;
+	// "cut": the file has more than the list holds (Session::kMaxSymbols).
+	const bool cut = !s_.scanningSymbols() && s_.symbolsCut();
 	out.push_back(hbox({
 		text(" "), t_.ink("SYMBOLS", focused ? Role::Muted : Role::Faint), filler(),
-		t_.ink(shown_ ? std::to_string(shown_) : std::string(), Role::Ghost), text(" "),
+		t_.ink(cut ? "cut " : "", Role::Breakpoint),
+		t_.ink(shown_ ? std::to_string(shown_) + (cut ? "+" : "") : std::string(), Role::Ghost), text(" "),
 	}));
 	out.push_back(hbox({ text(" "), field(t_, filter_.render(t_, "/ Filter", filtering_, std::max(4, cols - 6))) | reflect(filterBox_) }));
 	out.push_back(text(""));
@@ -136,12 +139,16 @@ Element SymbolsPane::render(bool focused) {
 			}
 			const bool sel = i == cursor_;
 			const bool hi = sel && focused;
-			const int nameW = std::max(1, cols - 3 - static_cast<int>(it.detail.size()) - 2);
+			// A function's name already ends in its address: when both do not fit, the
+			// column goes rather than the name ("sub_180»" told nobody anything).
+			int detailW = static_cast<int>(it.detail.size());
+			if (!it.string && static_cast<int>(it.name.size()) + detailW + 5 > cols) detailW = 0;
+			const int nameW = std::max(1, cols - 3 - detailW - 2);
 			Element row = hbox({
 				text("   "),
 				t_.ink(clip(it.name, static_cast<size_t>(nameW), g.clip), sel ? Role::Bright : it.role),
 				filler(),
-				t_.ink(it.detail, hi ? Role::AccentText : Role::Ghost),
+				t_.ink(detailW ? it.detail : std::string(), hi ? Role::AccentText : Role::Ghost),
 				text(" "),
 			});
 			if (hi) row = row | t_.bg(Role::AccentBg);

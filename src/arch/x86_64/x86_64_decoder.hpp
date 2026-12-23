@@ -1,5 +1,6 @@
 #pragma once
 #include "arch/decoder.hpp"
+#include "arch/x86_64/x86_64_instruction.hpp"
 
 namespace voidwalk {
 
@@ -15,9 +16,23 @@ public:
     uint64_t decodeLine(AddressSpace& contents,
                         uint64_t fileOffset,
                         uint64_t vaddr,
-                        InstructionStore& decodedInstructions) override;
+                        Row& row) override;
+
+    // Decodes one instruction again and renders it. See Decoder::decodeLineString.
+    std::string decodeLineString(AddressSpace& contents,
+                                 uint64_t fileOffset,
+                                 uint64_t vaddr) override;
 
 private:
+    // The byte-eating half both of the above share: resolves the instruction at
+    // `fileOffset` into `fields` and `simd`, rendering nothing. Same return value
+    // as decodeLine.
+    uint64_t parse(AddressSpace& contents,
+                   uint64_t fileOffset,
+                   uint64_t vaddr,
+                   x86_64::Fields& fields,
+                   x86_64_Mnemonic::Simd& simd) const;
+
     bool is64Bit_;
 };
 

@@ -17,6 +17,15 @@
 // console utils
 
 #include "cli/console.hpp"
+#include "cli/term_safe.hpp"
+
+#include <cstdlib>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 #include <memory>
 #include <iostream>
@@ -30,13 +39,10 @@ using voidwalk::AddressSpace;
 using voidwalk::Disassembler;
 using voidwalk::make_disassembler;
 
-// An exception's message as one clean line: the core's messages carry their own
-// "[voidwalk] : " prefix and a trailing newline, which would double up with ours.
+// An exception's message as one line. Messages quote paths and file contents, so
+// they are made terminal-safe here.
 static std::string message(const std::exception& e) {
-    std::string m = e.what();
-    if (m.rfind("[voidwalk] : ", 0) == 0) m.erase(0, 13);
-    while (!m.empty() && (m.back() == '\n' || m.back() == ' ')) m.pop_back();
-    return m;
+    return cli::termSafe(e.what());
 }
 
 static void printHelp(const char* exe) {
@@ -44,9 +50,10 @@ static void printHelp(const char* exe) {
         "voidwalk - binary analysis tool for ELF and PE executables.\n"
         "\n"
         "Usage:\n"
-        "  " << exe << " [--gui]                       open the GUI (default when no\n"
+        "  " << exe << " [--gui [binary]]              open the GUI (default when no\n"
         "                                       arguments are given)\n"
         "  " << exe << " [--tui] <binary>              open the terminal UI on <binary>\n"
+        "  " << exe << " --tui                         open the terminal UI, pick a file there\n"
         "  " << exe << " --print <binary> [out...]     disassemble to stdout, and to each\n"
         "                                       additional file given\n"
         "  " << exe << " --dump-hex <binary>           hex dump of <binary>\n"
@@ -66,34 +73,37 @@ static int run(int argc, char** argv) {
 
     // argv[0] is whatever path the shell used to invoke us; the usage lines are
     // unreadable with an absolute one, so show just the program name.
-    const char* exe = "voidwalk";
+    std::string exe = "voidwalk";
     if (argc > 0 && argv[0] && *argv[0]) {
-        exe = argv[0];
+        const char* base = argv[0];
         for (const char* c = argv[0]; *c; ++c)
-            if (*c == '/' || *c == '\\') exe = c + 1;
-        if (!*exe) exe = "voidwalk";
+            if (*c == '/' || *c == '\\') base = c + 1;
+        if (*base) exe = cli::termSafe(base);
     }
     if (mode == "--help" || mode == "-h") {
-        printHelp(exe);
+        printHelp(exe.c_str());
         return 0;
     }
 
     // A usage error says how to get help; any other failure just says what failed.
     // Both exit 1.
+    std::string path;   // the binary for the GUI or TUI; empty when none was named
     try {
         if (mode == "--print" || mode == "--dump-hex" || mode == "--json") {
             cli::start(argc, argv);
             return 0;
         }
-        // "--tui <binary>", or a bare "<binary>": exactly one path either way.
-        if (mode != "--gui") {
-            const bool bare = mode.empty() || mode[0] != '-';
-            if (!bare && mode != "--tui")
-                throw std::invalid_argument("unknown option '" + mode + "'");
-            if (argc != (bare ? 2 : 3))
-                throw std::invalid_argument(bare ? "expected a single <binary>"
-                                                 : "--tui takes exactly one <binary>");
-        }
+        // "--gui [binary]", "--tui [binary]", or a bare "<binary>".
+        const bool bare = argc > 1 && (mode.empty() || mode[0] != '-');
+        if (!bare && mode != "--tui" && mode != "--gui")
+            throw std::invalid_argument("unknown option '" + mode + "'");
+        if (bare && argc != 2)
+            throw std::invalid_argument("expected a single <binary>");
+        if (argc > 3)
+            throw std::invalid_argument(mode + " takes at most one <binary>");
+        if (bare) path = argv[1];
+        else if (argc == 3) path = argv[2];
+        if (bare) mode = "--tui";
     }
     catch (const std::invalid_argument& e) {
         std::cerr << "voidwalk: " << message(e) << "\nTry '" << exe << " --help' for usage.\n";
@@ -106,51 +116,69 @@ static int run(int argc, char** argv) {
 
 
     // The GUI needs no pre-opened file - it opens one itself via its file
-    // dialog, so branch here before AddressSpace touches argv[argc - 1].
+    // dialog, so branch here before AddressSpace touches the path.
     if (mode == "--gui") {
 #ifdef VOIDWALK_WITH_GUI
+#if defined(__linux__)
+        // Without a display Qt does not fail, it aborts.
+        auto set = [](const char* name) { const char* v = std::getenv(name); return v && *v; };
+        if (!set("DISPLAY") && !set("WAYLAND_DISPLAY") && !set("QT_QPA_PLATFORM")) {
+            std::cerr << "voidwalk: no display for the GUI (DISPLAY and WAYLAND_DISPLAY are unset). "
+                         "Use --tui, --print or --dump-hex.\n";
+            return 1;
+        }
+#endif
         return gui::start(argc, argv);
 #else
-        std::cout << "GUI not built in this configuration (enable VOIDWALK_BUILD_GUI).\n";
-        return 0;
+        std::cerr << "voidwalk: the GUI is not built into this binary (VOIDWALK_BUILD_GUI). "
+                     "Try '" << exe << " --help'.\n";
+        return 1;
 #endif
     }
 
-    // The TUI needs the target file opened up front.
-
+    // The TUI opens its target up front, so a bad file is reported on the shell
+    // rather than inside the full-screen UI.
     std::shared_ptr<AddressSpace> data;
-    try {
-        data = std::make_shared<AddressSpace>(argv[argc - 1]);
-    }
-    catch (const std::exception& e) {
-        std::cerr << "voidwalk: cannot open " << argv[argc - 1] << " - " << message(e) << "\n";
-        return 1;
-    }
-
-    std::string status = "";
     std::shared_ptr<Disassembler> disassembler;
-    try {
-         status = make_disassembler(*data, &disassembler);
+    std::string status;
+    if (!path.empty()) {
+        try {
+            data = std::make_shared<AddressSpace>(path);
+        }
+        catch (const std::exception& e) {
+            std::cerr << "voidwalk: " << message(e) << "\n";   // already names the path
+            return 1;
+        }
+        try {
+            status = make_disassembler(*data, &disassembler);
+        }
+        catch (const std::exception& e) {
+            // Was a fixed "Corrupt file." with a zero exit status, which reported
+            // an unsupported architecture and a truncated header identically - and
+            // told the shell the run had succeeded.
+            std::cerr << "voidwalk: cannot parse " << cli::termSafe(path) << " - " << message(e) << "\n";
+            return 1;
+        }
     }
-    catch (const std::exception& e) {
-        // Was a fixed "Corrupt file." with a zero exit status, which reported
-        // an unsupported architecture and a truncated header identically - and
-        // told the shell the run had succeeded.
-        std::cerr << "voidwalk: cannot parse " << argv[argc - 1] << " - " << message(e) << "\n";
-        return 1;
-    }
-    // "--tui <binary>" or a bare <binary>: the TUI is the default interface
 #ifdef VOIDWALK_WITH_TUI
-    return tui::start(argc, argv, status, data, disassembler);
+    return tui::start(path, status, data, disassembler);
 #else
-    std::cout << "Analyzing file " << argv[argc - 1] << status
-              << " Architecture -> " << disassembler->getArchitecture() << "\n\n"
-              << "(TUI not built in this configuration (enable VOIDWALK_BUILD_TUI).)\n";
-    return 0;
+    std::cerr << "voidwalk: the TUI is not built into this binary (VOIDWALK_BUILD_TUI). "
+                 "Try '" << exe << " --help'.\n";
+    return 1;
 #endif
 }
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    // argv and every path are UTF-8 (src/app.manifest); tell the console too, and
+    // give it back its own code page on the way out.
+    struct Utf8Console {
+        UINT previous = GetConsoleOutputCP();
+        Utf8Console() { SetConsoleOutputCP(CP_UTF8); }
+        ~Utf8Console() { if (previous) SetConsoleOutputCP(previous); }
+    } utf8Console;
+#endif
     // Last line of defence. An exception that escapes main() is not an error
     // message - it is std::terminate and a SIGABRT, with no indication of what
     // went wrong. The decoder and both UI paths can still throw from places

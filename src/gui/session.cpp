@@ -112,17 +112,17 @@ uint64_t Snapshot::rowVaddr(size_t i) const {
 
 std::string Snapshot::rowText(size_t i) const {
 	if (!disassembler_ || i >= rows_) return {};
-	return formatDisasmText(disassembler_->getDecodedInstructions()[i]->decodeLineString());
+	return formatDisasmText(disassembler_->decodeLineString(i));
 }
 
 Instruction::Flow Snapshot::rowFlow(size_t i) const {
 	if (!disassembler_ || i >= rows_) return Instruction::Flow::None;
-	return disassembler_->getDecodedInstructions()[i]->flow();
+	return disassembler_->getDecodedInstructions()[i].flow;
 }
 
 uint64_t Snapshot::rowTarget(size_t i) const {
 	if (!disassembler_ || i >= rows_) return 0;
-	return disassembler_->getDecodedInstructions()[i]->target();
+	return disassembler_->getDecodedInstructions()[i].target;
 }
 
 uint64_t Snapshot::entryPoint() const {
@@ -145,6 +145,38 @@ void Session::onDecodeStarted() {
 	shownRows_ = 0;
 	fallbackRows_.clear();
 	decodedForReal_ = false;
+}
+
+void Session::close() {
+	decodeThread_ = {};   // stops and joins the sweep first: it reads both of the below
+	decodeState_.reset();
+	disassembler_.reset();
+	space_.reset();
+	filePath_.clear();
+	format_.clear();
+	status_.clear();
+	++decodeGeneration_;  // the views hold rows of a binary that is gone
+	onDecodeStarted();
+}
+
+bool Session::stubDecoder() const {
+	if (!loaded()) return false;
+	const auto arch = disassembler_->architecture();
+	return arch != voidwalk::Arch::X86 && arch != voidwalk::Arch::X86_64;
+}
+
+size_t Session::rawByteCount() const {
+	size_t total = 0;
+	if (!decodedForReal_)
+		for (const DisasmRow& row : fallbackRows_) total += (row.bytes.size() + 1) / 3; // "AA BB CC"
+	return total;
+}
+
+bool Session::rowContains(size_t i, uint64_t vaddr) const {
+	if (i >= rowCount() || vaddr < rowVaddr(i)) return false;
+	const uint64_t length = decodedForReal_ ? disassembler_->getDecodedInstructions()[i].length
+	                                        : (fallbackRows_[i].bytes.size() + 1) / 3;
+	return vaddr - rowVaddr(i) < length;
 }
 
 const Registers_x86_64& Session::registers() const {
@@ -261,20 +293,20 @@ std::string Session::rowBytes(size_t i) const {
 	if (!decodedForReal_)
 		return i < fallbackRows_.size() ? fallbackRows_[i].bytes : std::string{};
 	if (i >= shownRows_) return {};
-	// Straight from the decoder's recorded machine code — no file IO, no core copy.
-	std::string b = disassembler_->getDecodedInstructions()[i]->getMachineCode();
+	// Straight from the mapped file: the row's length picks the bytes, no decode.
+	std::string b = disassembler_->getMachineCode(i);
 	while (!b.empty() && b.back() == ' ') b.pop_back(); // trim the trailing separator
 	return b;
 }
 
 Instruction::Flow Session::rowFlow(size_t i) const {
 	if (!loaded() || !decodedForReal_ || i >= shownRows_) return Instruction::Flow::None;
-	return disassembler_->getDecodedInstructions()[i]->flow();
+	return disassembler_->getDecodedInstructions()[i].flow;
 }
 
 uint64_t Session::rowTarget(size_t i) const {
 	if (!loaded() || !decodedForReal_ || i >= shownRows_) return 0;
-	return disassembler_->getDecodedInstructions()[i]->target();
+	return disassembler_->getDecodedInstructions()[i].target;
 }
 
 std::string Session::rowText(size_t i) const {
@@ -282,7 +314,7 @@ std::string Session::rowText(size_t i) const {
 	if (!decodedForReal_)
 		return i < fallbackRows_.size() ? fallbackRows_[i].text : std::string{};
 	if (i >= shownRows_) return {};
-	return formatDisasmText(disassembler_->getDecodedInstructions()[i]->decodeLineString());
+	return formatDisasmText(disassembler_->decodeLineString(i)); // re-decoded, not stored
 }
 
 } // namespace gui

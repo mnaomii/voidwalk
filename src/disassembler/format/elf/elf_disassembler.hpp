@@ -28,7 +28,7 @@ struct ELF_Sections {
 // Disassembler for ELF containers.
 //
 // Reads the architecture from e_machine and the sections from the section header
-// table, both keyed off the ELF class byte at offset 0x04. Everything after that -
+// table, laid out as the ELF class byte at offset 0x04 says. Everything after that -
 // the sweep, the decoding - is the base class's, so this type exists only to
 // answer "where is .text and what machine is it".
 class ELF_Disassembler : public Disassembler {
@@ -36,14 +36,17 @@ private:
     ELF_Sections extraSections;
 
     // Fills commonSections and extraSections from the ELF section header table.
-    // Throws std::runtime_error if the architecture was not recognised.
-    void setHeadersOffsets() override;
+    void setHeadersOffsets(std::stop_token stopToken) override;
+
+    // Header layout, from EI_CLASS. Not is64Bit(arch): x32 is x86-64 in 32-bit headers.
+    bool is64BitLayout = false;
 
 
 public:
     // Reads e_machine from `data`, selects the decoder, and parses the section
-    // table. `outputs` receives each decoded line as the sweep emits it.
-    ELF_Disassembler(AddressSpace& data , const std::vector<std::ostream*>& outputs);
+    // table. `outputs` receives each decoded line as the sweep emits it; `stopToken`
+    // cuts the parse short. Throws std::runtime_error for a header it cannot use.
+    ELF_Disassembler(AddressSpace& data , const std::vector<std::ostream*>& outputs, std::stop_token stopToken = {});
 
 
 

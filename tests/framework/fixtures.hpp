@@ -50,11 +50,11 @@ struct ByteBuf {
 class TempBinary {
     std::filesystem::path p_;
 public:
-    explicit TempBinary(const std::vector<uint8_t>& content) {
+    explicit TempBinary(const std::vector<uint8_t>& content, const std::u8string& tag = u8"") {
         static std::atomic<unsigned> counter{0};
         const unsigned id = counter.fetch_add(1);
         p_ = std::filesystem::temp_directory_path() /
-             ("voidwalk_test_" + std::to_string(id) + ".bin");
+             std::filesystem::path(std::u8string(u8"voidwalk_test_") + tag).concat(std::to_string(id) + ".bin");
         std::ofstream out(p_, std::ios::binary | std::ios::trunc);
         if (!out) throw std::runtime_error("TempBinary: cannot open temp file for writing");
         out.write(reinterpret_cast<const char*>(content.data()),
@@ -68,7 +68,9 @@ public:
     TempBinary(const TempBinary&) = delete;
     TempBinary& operator=(const TempBinary&) = delete;
 
-    std::string path() const { return p_.string(); }
+    // UTF-8, as AddressSpace takes it.
+    std::string path() const { const auto u = p_.u8string(); return std::string(u.begin(), u.end()); }
+    const std::filesystem::path& native() const { return p_; }
 };
 
 // ---------------------------------------------------------------------------
@@ -286,6 +288,28 @@ namespace elf64_sh {
     constexpr size_t sh_addr   = 0x10;
     constexpr size_t sh_offset = 0x18;
     constexpr size_t sh_size   = 0x20;
+}
+
+// An ELF64 whose table is `count` copies of one header: `name` at offset 0 of the name
+// table, covering the whole file. The last entry is the name table itself.
+inline std::vector<uint8_t> elfWithManySections(uint32_t count, const std::string& name) {
+    ByteBuf b;
+    b.data = buildELF(true, 0x3E).bytes;
+    const uint64_t namesOffset = b.size();
+    b.ascii(name); b.u8(0);
+    b.pad_to((b.size() + 7) & ~size_t(7));
+    const uint64_t shoff = b.size();
+    for (uint32_t i = 0; i < count; ++i) {
+        const bool last = i + 1 == count;
+        b.u32(0); b.u32(last ? 3 : 1); b.u64(0); b.u64(0x1000);
+        b.u64(last ? namesOffset : 0);
+        b.u64(last ? name.size() + 1 : shoff + uint64_t(count) * 64);
+        b.zeros(24);
+    }
+    b.patch64(elf64::e_shoff, shoff);
+    b.patch16(elf64::e_shnum, static_cast<uint16_t>(count));
+    b.patch16(elf64::e_shstrndx, static_cast<uint16_t>(count - 1));
+    return std::move(b.data);
 }
 
 // Truncate a fixture to `n` bytes - the "download stopped halfway" case, which

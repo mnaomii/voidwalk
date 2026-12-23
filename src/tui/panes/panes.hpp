@@ -43,16 +43,42 @@ public:
 	bool onEvent(const ftxui::Event& e) override;
 	bool click(int x, int y) override;
 	ScrollState scroll() const override;
-	void navigateTo(uint64_t vaddr);
+	// Puts the cursor on the row at or holding `vaddr`. False, and nothing moves,
+	// when no decoded row does.
+	bool navigateTo(uint64_t vaddr);
+	// Ctrl+click at screen line `y`: a direct call or jump moves the cursor to its
+	// target's row. False when that row is neither, for a plain click to handle.
+	bool followBranch(int y);
+
+	// A branch was followed; `call` says it was a call, so `target` starts a function.
+	// `found` is false when no decoded row starts at `target` (a PLT stub, code the
+	// sweep skipped), and then the cursor did not move.
+	std::function<void(uint64_t target, bool call, bool found)> onFollow;
+
+	// Every jump (navigateTo, followBranch) is recorded. goBack() returns to where the
+	// cursor and scroll were before the last one, goForward() undoes that; false at
+	// either end of the history. gui::DisassemblyPane's history, same rules.
+	bool goBack();
+	bool goForward();
+	bool canGoBack() const { return !back_.empty(); }
+	bool canGoForward() const { return !forward_.empty(); }
 
 private:
+	struct Location {
+		size_t row = 0;
+		size_t top = 0;
+	};
 	void sync();
 	void clamp();
+	// Records `from` in the history, then centres the cursor on `row`.
+	void jumpTo(size_t row, Location from);
 	Session& s_;
 	const Theme& t_;
 	Viewport vp_;
 	size_t cursor_ = 0, top_ = 0;
+	int addrDigits_ = 8;   // enough for the highest .text address of this binary
 	uint64_t gen_ = ~0ull;
+	std::vector<Location> back_, forward_;   // newest last; reset with the rows
 };
 
 // SYMBOLS header, "/ Filter" field, .TEXT / IMPORTS / STRINGS groups.
@@ -110,6 +136,11 @@ private:
 		std::string name2, value2; // segment rows carry two registers
 	};
 	std::vector<Row> build() const;
+	// build(), redone only for a new binary or a group opened or closed: 32 ZMM
+	// strings are too much to remake per frame and per key.
+	const std::vector<Row>& rows();
+	std::vector<Row> rows_;
+	uint64_t rowsGen_ = ~0ull;   // ~0: stale
 	Session& s_;
 	const Theme& t_;
 	Viewport vp_;
@@ -140,7 +171,8 @@ public:
 	bool capturing() const override { return picking_ || editing_; }
 	bool tab(int d) override;
 	void enter(int d) override { at_ = d > 0 ? Section : Rows; }
-	void gotoOffset(uint64_t offset);
+	// False, and nothing moves, when `offset` is past the end of the file.
+	bool gotoOffset(uint64_t offset);
 
 private:
 	void sync();

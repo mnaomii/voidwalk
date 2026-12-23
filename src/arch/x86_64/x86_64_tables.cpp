@@ -1,6 +1,8 @@
 #include "arch/x86_64/x86_64_mnemonic.hpp"
 
+#include <initializer_list>
 #include <stdexcept>
+#include <utility>
 
 // Definitions of the x86/x86-64 opcode tables declared in x86_64_mnemonic.hpp.
 //
@@ -184,9 +186,10 @@ constexpr std::array<OpcodeInfo, 256> buildOpcodes() {
 	P(OPSIZE, "OPSIZE", false, NOP_, NOP_, NOP_);
 	P(ADSIZE, "ADSIZE", false, NOP_, NOP_, NOP_);
 
-	P(PUSH_Iv, "PUSH", false, OP(I,z,""), NOP_, NOP_);
+	// Only the name shows a 16-bit push (66): PUSHW pushes 2 bytes, PUSH 4 or 8.
+	P16(PUSH_Iv, "PUSH", "PUSHW", false, OP(I,z,""), NOP_, NOP_);
 	P(IMUL_GvEvIv, "IMUL", true, OP(G,v,""), OP(E,v,""), OP(I,z,""));
-	P(PUSH_Ib, "PUSH", false, OP(I,bs,""), NOP_, NOP_);            // imm8 sign-extended to opsize
+	P16(PUSH_Ib, "PUSH", "PUSHW", false, OP(I,bs,""), NOP_, NOP_);   // imm8 sign-extended to opsize
 	P(IMUL_GvEvIb, "IMUL", true, OP(G,v,""), OP(E,v,""), OP(I,bs,""));   // imm8 sign-extended
 
 	P(INSB_YbDX, "INSB", false, OP(Y,b,""), OP(DX,None,"DX"), NOP_);
@@ -227,11 +230,12 @@ constexpr std::array<OpcodeInfo, 256> buildOpcodes() {
 	P(MOV_EvGv, "MOV", true, OP(E,v,""), OP(G,v,""), NOP_);
 	P(MOV_GbEb, "MOV", true, OP(G,b,""), OP(E,b,""), NOP_);
 	P(MOV_GvEv, "MOV", true, OP(G,v,""), OP(E,v,""), NOP_);
-	P(MOV_EwSw, "MOV", true, OP(E,w,""), OP(S,w,""), NOP_);
+	// A segment register moves as a word to memory, but at the operand size to a register.
+	P(MOV_EwSw, "MOV", true, OP(E,wv,""), OP(S,w,""), NOP_);
 
 	P(LEA_GvM, "LEA", true, OP(G,v,""), OP(M,None,""), NOP_);
 
-	P(MOV_SwEw, "MOV", true, OP(S,w,""), OP(E,w,""), NOP_);
+	P(MOV_SwEw, "MOV", true, OP(S,w,""), OP(E,wv,""), NOP_);
 
 	P(POP_Ev, "POP", true, OP(E,v,""), NOP_, NOP_);
 
@@ -282,14 +286,15 @@ constexpr std::array<OpcodeInfo, 256> buildOpcodes() {
 	P(SCASB_ALYb, "SCASB", false, OP(AL,b,"AL"), OP(Y,b,""), NOP_);
 	P16(SCASW_eAXYv, "SCASD", "SCASW", false, OP(eAX,v,""), OP(Y,v,""), NOP_);
 
-	P(MOV_ALIb, "MOV", false, OP(AL,b,"AL"), OP(I,b,""), NOP_);
-	P(MOV_CLIb, "MOV", false, OP(CL,b,"CL"), OP(I,b,""), NOP_);
-	P(MOV_DLIb, "MOV", false, OP(DL,b,"DL"), OP(I,b,""), NOP_);
-	P(MOV_BLIb, "MOV", false, OP(BL,b,"BL"), OP(I,b,""), NOP_);
-	P(MOV_AHIb, "MOV", false, OP(AH,b,"AH"), OP(I,b,""), NOP_);
-	P(MOV_CHIb, "MOV", false, OP(CH,b,"CH"), OP(I,b,""), NOP_);
-	P(MOV_DHIb, "MOV", false, OP(DH,b,"DH"), OP(I,b,""), NOP_);
-	P(MOV_BHIb, "MOV", false, OP(BH,b,"BH"), OP(I,b,""), NOP_);
+	// B0-B7 MOV r8,imm8: the +r register (Z), so REX picks SPL..DIL / R8B..R15B over AH..BH.
+	P(MOV_ALIb, "MOV", false, OP(Z,b,""), OP(I,b,""), NOP_);
+	P(MOV_CLIb, "MOV", false, OP(Z,b,""), OP(I,b,""), NOP_);
+	P(MOV_DLIb, "MOV", false, OP(Z,b,""), OP(I,b,""), NOP_);
+	P(MOV_BLIb, "MOV", false, OP(Z,b,""), OP(I,b,""), NOP_);
+	P(MOV_AHIb, "MOV", false, OP(Z,b,""), OP(I,b,""), NOP_);
+	P(MOV_CHIb, "MOV", false, OP(Z,b,""), OP(I,b,""), NOP_);
+	P(MOV_DHIb, "MOV", false, OP(Z,b,""), OP(I,b,""), NOP_);
+	P(MOV_BHIb, "MOV", false, OP(Z,b,""), OP(I,b,""), NOP_);
 
 	// B8-BF MOV r,imm: op0 is the +r register (Z); imm is v (imm64 under REX.W -> movabs).
 	P(MOV_eAXIv, "MOV", false, OP(Z,v,""), OP(I,v,""), NOP_);
@@ -304,16 +309,17 @@ constexpr std::array<OpcodeInfo, 256> buildOpcodes() {
 	// Group 2 (0xC0/0xC1, 0xD0-0xD3): ROL/ROR/RCL/RCR/SHL/SHR/SAL/SAR, selected by ModRM.reg
 	PG(GRP2_EbIb, "GRP2", true, OP(E,b,""), OP(I,b,""), NOP_, 2);
 	PG(GRP2_EvIb, "GRP2", true, OP(E,v,""), OP(I,b,""), NOP_, 2);
-	P(RET_Iw, "RET", false, OP(I,w,""), NOP_, NOP_);
-	P(RET, "RET", false, NOP_, NOP_, NOP_);
+	// RET / RETF: the operand size is how wide a return address they pop, and only the name shows it.
+	P16(RET_Iw, "RET", "RETW", false, OP(I,w,""), NOP_, NOP_);
+	P16(RET, "RET", "RETW", false, NOP_, NOP_, NOP_);
 	P(LES_GvMp, "LES", true, OP(G,v,""), OP(M,p,""), NOP_);
 	P(LDS_GvMp, "LDS", true, OP(G,v,""), OP(M,p,""), NOP_);
 	P(MOV_EbIb, "MOV", true, OP(E,b,""), OP(I,b,""), NOP_);
 	P(MOV_EvIv, "MOV", true, OP(E,v,""), OP(I,z,""), NOP_);
 	P(ENTER_IwIb, "ENTER", false, OP(I,w,""), OP(I,b,""), NOP_);
 	P(LEAVE, "LEAVE", false, NOP_, NOP_, NOP_);
-	P(RETF_Iw, "RETF", false, OP(I,w,""), NOP_, NOP_);
-	P(RETF, "RETF", false, NOP_, NOP_, NOP_);
+	P16(RETF_Iw, "RETF", "RETFW", false, OP(I,w,""), NOP_, NOP_);
+	P16(RETF, "RETF", "RETFW", false, NOP_, NOP_, NOP_);
 	P(INT3, "INT3", false, NOP_, NOP_, NOP_);
 	P(INT_Ib, "INT", false, OP(I,b,""), NOP_, NOP_);
 	P(INTO, "INTO", false, NOP_, NOP_, NOP_);
@@ -425,6 +431,7 @@ constexpr std::array<OpcodeInfo, 256> buildOpcodes() {
 	T64(MOVSW_XvYv, "MOVSQ"); T64(CMPSW_XvYv, "CMPSQ");
 	T64(STOSW_YveAX, "STOSQ");T64(LODSW_eAXXv, "LODSQ"); T64(SCASW_eAXYv, "SCASQ");
 	T64(IRET, "IRETQ");
+	T64(RETF_Iw, "RETFQ");    T64(RETF, "RETFQ");
 	// INSD/OUTSD (0x6D/0x6F) have no 64-bit form - I/O ports max out at 32-bit, no text64.
 #undef T64
 
@@ -440,6 +447,7 @@ constexpr std::array<OpcodeInfo, 256> buildOpcodes() {
 	D64(PUSH_Iv);  D64(PUSH_Ib);  D64(POP_Ev);
 	D64(PUSHF_Fv); D64(POPF_Fv);
 	D64(ENTER_IwIb); D64(LEAVE);
+	D64(RET_Iw); D64(RET);   // a 64-bit return address unless 66 makes it 16
 	// near branches (f64)
 	F64(CALL_Jv); F64(JMP_Jv); F64(JMP_Jb);
 	F64(LOOPNZ_Jb); F64(LOOPZ_Jb); F64(LOOP_Jb); F64(JeCXZ_Jb);
@@ -532,32 +540,33 @@ constexpr std::array<OpcodeInfo, 64> buildX87Mem() {
 	std::array<OpcodeInfo, 64> table{};
 #define a(name) ADDRESSING::name
 #define s(name) SIZE::name
-#define M_ TableOperand{ a(M), s(None), "" }
 #define NO TableOperand{ a(None), s(None), "" }
-#define FM(idx,text) table[idx] = OpcodeInfo{ text, "", true, M_, NO, NO, -1 }
+	// The memory operand's size: m32fp / m64fp / m80fp, m16 / m32 / m64 int, or none
+	// (FLDENV, FNSAVE... take a state block, not a number). Only the size tells FLD m32
+	// from FLD m64 apart, so the renderer prints it.
+#define FM(idx,text,sz) table[idx] = OpcodeInfo{ text, "", true, TableOperand{ a(M), s(sz), "" }, NO, NO, -1 }
 	// D8 (o=0): m32fp   D9 (o=1): load/store/control   DA (o=2): m32int
-	FM(0,"FADD");   FM(1,"FMUL");   FM(2,"FCOM");    FM(3,"FCOMP");
-	FM(4,"FSUB");   FM(5,"FSUBR");  FM(6,"FDIV");    FM(7,"FDIVR");
-	FM(8,"FLD");                    FM(10,"FST");    FM(11,"FSTP");     // D9 /1 invalid
-	FM(12,"FLDENV");FM(13,"FLDCW"); FM(14,"FNSTENV");FM(15,"FNSTCW");
-	FM(16,"FIADD"); FM(17,"FIMUL"); FM(18,"FICOM");  FM(19,"FICOMP");
-	FM(20,"FISUB"); FM(21,"FISUBR");FM(22,"FIDIV");  FM(23,"FIDIVR");
+	FM(0,"FADD",d);   FM(1,"FMUL",d);   FM(2,"FCOM",d);    FM(3,"FCOMP",d);
+	FM(4,"FSUB",d);   FM(5,"FSUBR",d);  FM(6,"FDIV",d);    FM(7,"FDIVR",d);
+	FM(8,"FLD",d);                      FM(10,"FST",d);    FM(11,"FSTP",d);     // D9 /1 invalid
+	FM(12,"FLDENV",None);FM(13,"FLDCW",w); FM(14,"FNSTENV",None);FM(15,"FNSTCW",w);
+	FM(16,"FIADD",d); FM(17,"FIMUL",d); FM(18,"FICOM",d);  FM(19,"FICOMP",d);
+	FM(20,"FISUB",d); FM(21,"FISUBR",d);FM(22,"FIDIV",d);  FM(23,"FIDIVR",d);
 	// DB (o=3): m32int + m80fp     DC (o=4): m64fp
-	FM(24,"FILD");  FM(25,"FISTTP");FM(26,"FIST");   FM(27,"FISTP");
-	                FM(29,"FLD");                    FM(31,"FSTP");     // DB /4,/6 invalid
-	FM(32,"FADD");  FM(33,"FMUL");  FM(34,"FCOM");   FM(35,"FCOMP");
-	FM(36,"FSUB");  FM(37,"FSUBR"); FM(38,"FDIV");   FM(39,"FDIVR");
+	FM(24,"FILD",d);  FM(25,"FISTTP",d);FM(26,"FIST",d);   FM(27,"FISTP",d);
+	                  FM(29,"FLD",t);                      FM(31,"FSTP",t);     // DB /4,/6 invalid
+	FM(32,"FADD",q);  FM(33,"FMUL",q);  FM(34,"FCOM",q);   FM(35,"FCOMP",q);
+	FM(36,"FSUB",q);  FM(37,"FSUBR",q); FM(38,"FDIV",q);   FM(39,"FDIVR",q);
 	// DD (o=5): m64fp + state      DE (o=6): m16int
-	FM(40,"FLD");   FM(41,"FISTTP");FM(42,"FST");    FM(43,"FSTP");
-	FM(44,"FRSTOR");                FM(46,"FNSAVE"); FM(47,"FNSTSW");   // DD /5 invalid
-	FM(48,"FIADD"); FM(49,"FIMUL"); FM(50,"FICOM");  FM(51,"FICOMP");
-	FM(52,"FISUB"); FM(53,"FISUBR");FM(54,"FIDIV");  FM(55,"FIDIVR");
+	FM(40,"FLD",q);   FM(41,"FISTTP",q);FM(42,"FST",q);    FM(43,"FSTP",q);
+	FM(44,"FRSTOR",None);               FM(46,"FNSAVE",None); FM(47,"FNSTSW",w);   // DD /5 invalid
+	FM(48,"FIADD",w); FM(49,"FIMUL",w); FM(50,"FICOM",w);  FM(51,"FICOMP",w);
+	FM(52,"FISUB",w); FM(53,"FISUBR",w);FM(54,"FIDIV",w);  FM(55,"FIDIVR",w);
 	// DF (o=7): m16int/m64int + m80dec
-	FM(56,"FILD");  FM(57,"FISTTP");FM(58,"FIST");   FM(59,"FISTP");
-	FM(60,"FBLD");  FM(61,"FILD");  FM(62,"FBSTP");  FM(63,"FISTP");
+	FM(56,"FILD",w);  FM(57,"FISTTP",w);FM(58,"FIST",w);   FM(59,"FISTP",w);
+	FM(60,"FBLD",t);  FM(61,"FILD",q);  FM(62,"FBSTP",t);  FM(63,"FISTP",q);
 #undef FM
 #undef NO
-#undef M_
 #undef s
 #undef a
 	return table;
@@ -648,11 +657,63 @@ constexpr std::array<OpcodeInfo, 256> buildTwoByteOpcodes() {
 	T(0x31, "RDTSC", false, NOP_, NOP_, NOP_);
 	T(0xA2, "CPUID", false, NOP_, NOP_, NOP_);
 
-	// Fast system call/return - no ModRM, no operands, no immediate.
+	// Fast system call/return - no ModRM, no operands, no immediate. REX.W returns to
+	// 64-bit code, and only the name shows it.
 	T(0x05, "SYSCALL",  false, NOP_, NOP_, NOP_);
-	T(0x07, "SYSRET",   false, NOP_, NOP_, NOP_);
+	T(0x07, "SYSRET",   false, NOP_, NOP_, NOP_);  table[0x07].text64 = "SYSRETQ";
 	T(0x34, "SYSENTER", false, NOP_, NOP_, NOP_);
-	T(0x35, "SYSEXIT",  false, NOP_, NOP_, NOP_);
+	T(0x35, "SYSEXIT",  false, NOP_, NOP_, NOP_);  table[0x35].text64 = "SYSEXITQ";
+
+	// The rest of the 0F ops with no ModRM. Left unnamed they took the default ModRM and
+	// ate one to six bytes of the next instruction.
+	T(0x06, "CLTS",   false, NOP_, NOP_, NOP_);
+	T(0x08, "INVD",   false, NOP_, NOP_, NOP_);
+	T(0x09, "WBINVD", false, NOP_, NOP_, NOP_);   // F3: WBNOINVD (buildPrefixed)
+	T(0x30, "WRMSR",  false, NOP_, NOP_, NOP_);
+	T(0x32, "RDMSR",  false, NOP_, NOP_, NOP_);
+	T(0x33, "RDPMC",  false, NOP_, NOP_, NOP_);
+	T(0x37, "GETSEC", false, NOP_, NOP_, NOP_);
+	T(0xAA, "RSM",    false, NOP_, NOP_, NOP_);
+	// PUSH / POP FS, GS: 64-bit by default in long mode (d64), like PUSH r.
+	T(0xA0, "PUSH", false, OP(ST,None,"FS"), NOP_, NOP_);   // ST: a name printed as written
+	T(0xA1, "POP",  false, OP(ST,None,"FS"), NOP_, NOP_);
+	T(0xA8, "PUSH", false, OP(ST,None,"GS"), NOP_, NOP_);
+	T(0xA9, "POP",  false, OP(ST,None,"GS"), NOP_, NOP_);
+	for (int op : { 0xA0, 0xA1, 0xA8, 0xA9 }) { table[op].text16 = (op & 1) ? "POPW" : "PUSHW"; table[op].default64 = OpcodeInfo::Default64::d64; }
+
+	// MOV to / from a control or debug register. The CPU takes ModRM as the register
+	// form whatever mod says (the decoder forces mod = 11), at 64 bits in long mode.
+	T(0x20, "MOV", true, OP(E,y,""), OP(Cr,None,""), NOP_);
+	T(0x21, "MOV", true, OP(E,y,""), OP(Dr,None,""), NOP_);
+	T(0x22, "MOV", true, OP(Cr,None,""), OP(E,y,""), NOP_);
+	T(0x23, "MOV", true, OP(Dr,None,""), OP(E,y,""), NOP_);
+	for (int op = 0x20; op <= 0x23; ++op) table[op].default64 = OpcodeInfo::Default64::f64;
+	// The 386 / 486's test registers, same shape; gone in long mode (the decoder marks it).
+	T(0x24, "MOV", true, OP(E,d,""), OP(Tr,None,""), NOP_);
+	T(0x26, "MOV", true, OP(Tr,None,""), OP(E,d,""), NOP_);
+
+	// Segment-limit / access-rights loads, and the far-pointer loads into SS / FS / GS.
+	T(0x02, "LAR", true, OP(G,v,""), OP(E,wv,""), NOP_);
+	T(0x03, "LSL", true, OP(G,v,""), OP(E,wv,""), NOP_);
+	T(0xB2, "LSS", true, OP(G,v,""), OP(M,p,""), NOP_);
+	T(0xB4, "LFS", true, OP(G,v,""), OP(M,p,""), NOP_);
+	T(0xB5, "LGS", true, OP(G,v,""), OP(M,p,""), NOP_);
+
+	// Deliberate #UD with a ModRM (UD2 above has none).
+	T(0xB9, "UD1", true, OP(G,v,""), OP(E,v,""), NOP_);
+	T(0xFF, "UD0", true, OP(G,v,""), OP(E,v,""), NOP_);
+
+	// VMX: VMREAD / VMWRITE move 64 bits in long mode whatever REX.W says. Under 66 / F2
+	// these are SSE4a's EXTRQ / INSERTQ (buildPrefixed).
+	T(0x78, "VMREAD",  true, OP(E,y,""), OP(G,y,""), NOP_);
+	T(0x79, "VMWRITE", true, OP(G,y,""), OP(E,y,""), NOP_);
+	table[0x78].default64 = table[0x79].default64 = OpcodeInfo::Default64::f64;
+
+	// Opcodes no CPU defines: no ModRM, so a "(bad)" of two bytes, as objdump has it.
+	// Not 0F A6 / A7 (VIA PadLock, Zhaoxin SM2-4): those take a ModRM, so the unnamed
+	// default fits them.
+	for (int op : { 0x04, 0x0A, 0x0C, 0x25, 0x27, 0x36, 0x39, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x7A, 0x7B })
+		T(op, "(bad)", false, NOP_, NOP_, NOP_);
 
 	// Multi-byte NOP (0F 1F /0) - the padding between functions. Has a ModRM, so its
 	// addressed bytes must be eaten or every run of it desyncs the sweep.
@@ -665,13 +726,16 @@ constexpr std::array<OpcodeInfo, 256> buildTwoByteOpcodes() {
 	// see the mandatory prefix, so the ENDBR name is applied in the renderer;
 	// the row here is what gives it its ModRM byte.
 	T(0x1E, "NOP", true, OP(E,v,""), NOP_, NOP_);
+	// The rest of the reserved hint-NOP block 0F 19-1D. Some of them mean more under a
+	// prefix or on memory (MPX's BND*, CLDEMOTE, RDSSP): twoByteResolvedInfo() picks those.
+	for (int op = 0x19; op <= 0x1D; ++op) T(op, "NOP", true, OP(E,v,""), NOP_, NOP_);
 
 	// Double-precision shifts: Ev, Gv, Ib / Ev, Gv, CL. The Ib forms carry an
 	// immediate, so leaving them unnamed also left them the wrong length.
 	T(0xA4,"SHLD", true, OP(E,v,""), OP(G,v,""), OP(I,b,""));
-	T(0xA5,"SHLD", true, OP(E,v,""), OP(G,v,""), NOP_);
+	T(0xA5,"SHLD", true, OP(E,v,""), OP(G,v,""), OP(CL,None,"CL"));
 	T(0xAC,"SHRD", true, OP(E,v,""), OP(G,v,""), OP(I,b,""));
-	T(0xAD,"SHRD", true, OP(E,v,""), OP(G,v,""), NOP_);
+	T(0xAD,"SHRD", true, OP(E,v,""), OP(G,v,""), OP(CL,None,"CL"));
 
 	// CMOVcc Gv, Ev  (0F 40-4F)
 	T(0x40,"CMOVO",  true, OP(G,v,""), OP(E,v,""), NOP_);
@@ -708,6 +772,9 @@ constexpr std::array<OpcodeInfo, 256> buildTwoByteOpcodes() {
 	T(0x8D,"JNL", false, OP(J,z,""), NOP_, NOP_);
 	T(0x8E,"JLE", false, OP(J,z,""), NOP_, NOP_);
 	T(0x8F,"JNLE",false, OP(J,z,""), NOP_, NOP_);
+	// f64 like the one-byte near branches: a 66 does not shrink the rel32 (Intel's rule;
+	// AMD reads a rel16, and so does objdump). Mixing the two rules desynced on 66 0F 8x.
+	for (int op = 0x80; op <= 0x8F; ++op) table[op].default64 = OpcodeInfo::Default64::f64;
 
 	// SETcc Eb  (0F 90-9F) - ModRM, no immediate
 	T(0x90,"SETO",  true, OP(E,b,""), NOP_, NOP_);
@@ -832,16 +899,17 @@ constexpr std::array<OpcodeInfo, 256> buildTwoByteOpcodes() {
 	// an approximation: the unnamed part of the 0F map is almost entirely MMX/SSE
 	// (0F 10-6F, 0F 74-7F, 0F D0-FF), and every one of those is ModRM-addressed.
 	// The rows that genuinely have no ModRM - SYSCALL, RDTSC, CPUID, UD2, Jcc,
-	// BSWAP - are all named above and keep hasRMByte = false.
+	// BSWAP, WRMSR... - are all named above and keep hasRMByte = false. 0F 00 / 01 /
+	// C7 (groups 6, 7, 9) stay unnamed here: twoByteResolvedInfo() names them.
 	//
 	// The old default of false made an unnamed row two bytes long, so 0F 29 44 24
 	// 50 (MOVAPS) consumed 2 instead of 5 and the sweep resumed mid-instruction,
 	// mis-decoding the rest of .text. Consuming the ModRM (and the SIB and
 	// displacement it implies) keeps the stream aligned even when we cannot name
-	// the opcode: one "(bad)" line of the correct length, then back in step.
+	// the opcode: one "(unknown)" line of the correct length, then back in step.
 	for (auto& row : table)
 		if (row.text.empty()) {
-			row.text = "(bad)";
+			row.text = "(unknown)";
 			row.hasRMByte = true;
 		}
 
@@ -890,6 +958,8 @@ constexpr std::array<OpcodeInfo, 768> buildPrefixed() {
 	R(0,0xC2,"CMPPD",V_,W_,Ib); R(0,0xC6,"SHUFPD",V_,W_,Ib); WV(0,0xD6,"MOVQ");
 	VW(0,0xE6,"CVTTPD2DQ");WV(0,0xE7,"MOVNTDQ");  VW(0,0xF7,"MASKMOVDQU");
 	VW(0,0x7C,"HADDPD");   VW(0,0x7D,"HSUBPD");   VW(0,0xD0,"ADDSUBPD");   // SSE3
+	// SSE4a (AMD): EXTRQ / INSERTQ, by an imm8 pair (78) or by a register (79).
+	R(0,0x78,"EXTRQ",W_,OP(I2,None,""),NOP_); VW(0,0x79,"EXTRQ");
 
 	// F3: scalar single, MOVDQU, and the bit-count ops that would otherwise read as REP.
 	VW(1,0x10,"MOVSS");    WV(1,0x11,"MOVSS");    VW(1,0x12,"MOVSLDUP"); VW(1,0x16,"MOVSHDUP");
@@ -900,6 +970,8 @@ constexpr std::array<OpcodeInfo, 768> buildPrefixed() {
 	VW(1,0x6F,"MOVDQU");   R(1,0x70,"PSHUFHW",V_,W_,Ib); VW(1,0x7E,"MOVQ"); WV(1,0x7F,"MOVDQU");
 	R(1,0xB8,"POPCNT",Gv,Ev,NOP_); R(1,0xBC,"TZCNT",Gv,Ev,NOP_); R(1,0xBD,"LZCNT",Gv,Ev,NOP_);
 	R(1,0xC2,"CMPSS",V_,W_,Ib); R(1,0xD6,"MOVQ2DQ",V_,Q_,NOP_); VW(1,0xE6,"CVTDQ2PD");
+	WV(1,0x2B,"MOVNTSS");   // SSE4a
+	R(1,0x09,"WBNOINVD",NOP_,NOP_,NOP_);   // no ModRM: the length comes from the plain 0F 09 row
 
 	// F2: scalar double.
 	VW(2,0x10,"MOVSD");    WV(2,0x11,"MOVSD");    VW(2,0x12,"MOVDDUP");
@@ -909,6 +981,7 @@ constexpr std::array<OpcodeInfo, 768> buildPrefixed() {
 	R(2,0x70,"PSHUFLW",V_,W_,Ib); R(2,0xC2,"CMPSD",V_,W_,Ib); R(2,0xD6,"MOVDQ2Q",P_,W_,NOP_);
 	VW(2,0xE6,"CVTPD2DQ"); VW(2,0xF0,"LDDQU");
 	VW(2,0x7C,"HADDPS");   VW(2,0x7D,"HSUBPS");   VW(2,0xD0,"ADDSUBPS");   // SSE3
+	WV(2,0x2B,"MOVNTSD");  R(2,0x78,"INSERTQ",V_,W_,OP(I2,None,"")); VW(2,0x79,"INSERTQ");   // SSE4a
 #undef Gv
 #undef Ev
 #undef Ib
@@ -946,6 +1019,9 @@ constexpr std::array<OpcodeInfo, 128> buildTwoByteGroups() {
 	GM(15,0,"FXSAVE"); GM(15,1,"FXRSTOR"); GM(15,2,"LDMXCSR");  GM(15,3,"STMXCSR");
 	GM(15,4,"XSAVE");  GM(15,5,"XRSTOR");  GM(15,6,"XSAVEOPT"); GM(15,7,"CLFLUSH");
 	GT(17,5,"LFENCE"); GT(17,6,"MFENCE");  GT(17,7,"SFENCE");
+	// REX.W saves / restores the 64-bit FPU / extended state layout: only the name shows it.
+	table[(15-8)*8+0].text64 = "FXSAVE64"; table[(15-8)*8+1].text64 = "FXRSTOR64";
+	table[(15-8)*8+4].text64 = "XSAVE64";  table[(15-8)*8+5].text64 = "XRSTOR64"; table[(15-8)*8+6].text64 = "XSAVEOPT64";
 	// 0F 18 group 16: /0../3 PREFETCHh, /4../7 reserved hint NOPs.
 	GM(16,0,"PREFETCHNTA"); GM(16,1,"PREFETCHT0"); GM(16,2,"PREFETCHT1"); GM(16,3,"PREFETCHT2");
 	for (int r = 4; r < 8; ++r) table[(16-8)*8+r] = OpcodeInfo{"NOP","", true, OP(E,v,""), NOP_, NOP_, 16};
@@ -986,6 +1062,7 @@ constexpr std::array<OpcodeInfo, 1024> buildThreeByte() {
 #define R(map,idx,text,text64,op1,op2,op3) table[((map)-2)*512+256+(idx)] = OpcodeInfo{text,"", true, op1, op2, op3, -1, false, text64, OpcodeInfo::Default64::None, 0x66}
 #define VW(map,idx,text) R(map,idx,text,"",V_,W_,NOP_)
 #define VWI(map,idx,text) R(map,idx,text,"",V_,W_,Ib)
+#define NVW(map,idx,text,op3) table[((map)-2)*512+(idx)] = OpcodeInfo{text,"", true, V_, W_, op3, -1}   // XMM, no prefix
 	// SSSE3, MMX forms.
 	PQ(2,0x00,"PSHUFB",NOP_);    PQ(2,0x01,"PHADDW",NOP_); PQ(2,0x02,"PHADDD",NOP_); PQ(2,0x03,"PHADDSW",NOP_);
 	PQ(2,0x04,"PMADDUBSW",NOP_); PQ(2,0x05,"PHSUBW",NOP_); PQ(2,0x06,"PHSUBD",NOP_); PQ(2,0x07,"PHSUBSW",NOP_);
@@ -1011,6 +1088,18 @@ constexpr std::array<OpcodeInfo, 1024> buildThreeByte() {
 	// SSE4.2
 	VW(2,0x37,"PCMPGTQ");
 	VWI(3,0x60,"PCMPESTRM"); VWI(3,0x61,"PCMPESTRI"); VWI(3,0x62,"PCMPISTRM"); VWI(3,0x63,"PCMPISTRI");
+
+	// AES-NI, PCLMULQDQ, GFNI (66).
+	VW(2,0xDB,"AESIMC");     VW(2,0xDC,"AESENC");   VW(2,0xDD,"AESENCLAST");
+	VW(2,0xDE,"AESDEC");     VW(2,0xDF,"AESDECLAST"); VWI(3,0xDF,"AESKEYGENASSIST");
+	VWI(3,0x44,"PCLMULQDQ");
+	VW(2,0xCF,"GF2P8MULB");  VWI(3,0xCE,"GF2P8AFFINEQB"); VWI(3,0xCF,"GF2P8AFFINEINVQB");
+
+	// SHA: XMM rows with no prefix. SHA256RNDS2 takes XMM0 implicitly.
+	NVW(2,0xC8,"SHA1NEXTE",NOP_); NVW(2,0xC9,"SHA1MSG1",NOP_);   NVW(2,0xCA,"SHA1MSG2",NOP_);
+	NVW(2,0xCB,"SHA256RNDS2",XMM0); NVW(2,0xCC,"SHA256MSG1",NOP_); NVW(2,0xCD,"SHA256MSG2",NOP_);
+	NVW(3,0xCC,"SHA1RNDS4",Ib);
+#undef NVW
 #undef VWI
 #undef VW
 #undef R
@@ -1063,6 +1152,7 @@ constexpr std::array<OpcodeInfo, 3072> buildVex() {
 #define Gd  OP(G,d,"")
 #define Ed  OP(E,d,"")
 #define Lx  OP(L,b,"")
+#define Ldq OP(L,dq,"")
 #define Ib  OP(I,b,"")
 #define VSIBx OP(VSIB,None,"")
 #define RW(slot,idx,text,text64,nds,op1,op2,op3) table[(slot)*256+(idx)] = OpcodeInfo{text,"", true, op1, op2, op3, -1, false, text64, OpcodeInfo::Default64::None, 0, nds}
@@ -1220,6 +1310,25 @@ constexpr std::array<OpcodeInfo, 3072> buildVex() {
 	R(9,0x4A,"VBLENDVPS",true,Vx,Wx,Lx); R(9,0x4B,"VBLENDVPD",true,Vx,Wx,Lx); R(9,0x4C,"VPBLENDVB",true,Vx,Wx,Lx);
 	R(9,0x60,"VPCMPESTRM",false,Vdq,Wdq,Ib); R(9,0x61,"VPCMPESTRI",false,Vdq,Wdq,Ib);
 	R(9,0x62,"VPCMPISTRM",false,Vdq,Wdq,Ib); R(9,0x63,"VPCMPISTRI",false,Vdq,Wdq,Ib);
+
+	// AES, carry-less multiply, GFNI. VEX.L makes them VAES / VPCLMULQDQ on YMM.
+	VWs(5,0xDB,"VAESIMC");
+	VHW(5,0xDC,"VAESENC");  VHW(5,0xDD,"VAESENCLAST"); VHW(5,0xDE,"VAESDEC"); VHW(5,0xDF,"VAESDECLAST");
+	R(9,0xDF,"VAESKEYGENASSIST",false,Vdq,Wdq,Ib);
+	VHWI(9,0x44,"VPCLMULQDQ");
+	VHW(5,0xCF,"VGF2P8MULB"); VHWI(9,0xCE,"VGF2P8AFFINEQB"); VHWI(9,0xCF,"VGF2P8AFFINEINVQB");
+
+	// AMD FMA4: dest, vvvv, ModRM.rm, imm8[7:4] under W0; vexResolvedInfo() swaps the
+	// last two for W1.
+#define F4P(idx,text) R(9,idx,text,true,Vx,Wx,Lx)
+#define F4S(idx,text) R(9,idx,text,true,Vdq,Wdq,Ldq)
+	F4P(0x5C,"VFMADDSUBPS"); F4P(0x5D,"VFMADDSUBPD"); F4P(0x5E,"VFMSUBADDPS"); F4P(0x5F,"VFMSUBADDPD");
+	F4P(0x68,"VFMADDPS");  F4P(0x69,"VFMADDPD");  F4S(0x6A,"VFMADDSS");  F4S(0x6B,"VFMADDSD");
+	F4P(0x6C,"VFMSUBPS");  F4P(0x6D,"VFMSUBPD");  F4S(0x6E,"VFMSUBSS");  F4S(0x6F,"VFMSUBSD");
+	F4P(0x78,"VFNMADDPS"); F4P(0x79,"VFNMADDPD"); F4S(0x7A,"VFNMADDSS"); F4S(0x7B,"VFNMADDSD");
+	F4P(0x7C,"VFNMSUBPS"); F4P(0x7D,"VFNMSUBPD"); F4S(0x7E,"VFNMSUBSS"); F4S(0x7F,"VFNMSUBSD");
+#undef F4S
+#undef F4P
 #undef WV
 #undef VWx
 #undef VWs
@@ -1234,6 +1343,7 @@ constexpr std::array<OpcodeInfo, 3072> buildVex() {
 #undef RW
 #undef VSIBx
 #undef Ib
+#undef Ldq
 #undef Lx
 #undef Ed
 #undef Gd
@@ -1242,6 +1352,82 @@ constexpr std::array<OpcodeInfo, 3072> buildVex() {
 #undef By
 #undef Hdq
 #undef Hx
+#undef Wdq
+#undef Wx
+#undef Vdq
+#undef Vx
+#undef NOP_
+#undef OP
+#undef s
+#undef a
+	return table;
+}
+
+// AMD XOP (8F RXB.mmmmm W.vvvv.L.pp), ((map - 8) * 256 + opcode). Map 8 rows all end in an
+// imm8, map 10 rows in an imm32, map 9 rows in nothing. Operand order is XOP.W0's;
+// xopResolvedInfo() swaps the two the W bit exchanges, and resolves the TBM / LWP groups.
+constexpr std::array<OpcodeInfo, 768> buildXop() {
+	std::array<OpcodeInfo, 768> table{};
+#define a(name) ADDRESSING::name
+#define s(name) SIZE::name
+#define OP(mode,sz,val) TableOperand{ a(mode), s(sz), val }
+#define NOP_ OP(None,None,"")
+#define Vx  OP(V,None,"")
+#define Vdq OP(V,dq,"")
+#define Wx  OP(W,None,"")
+#define Wdq OP(W,dq,"")
+#define Hdq OP(H,dq,"")
+#define Lx  OP(L,b,"")
+#define Ldq OP(L,dq,"")
+#define Ib  OP(I,b,"")
+#define Id  OP(I,d,"")
+#define Gy  OP(G,y,"")
+#define Ey  OP(E,y,"")
+#define X(map,idx,text,nds,op1,op2,op3) table[((map)-8)*256+(idx)] = OpcodeInfo{text,"", true, op1, op2, op3, -1, false, "", OpcodeInfo::Default64::None, 0, nds}
+	// Map 8: multiply-accumulate (dest, vvvv, rm, imm8[7:4]), conditional move / permute,
+	// rotate by an immediate, compare under an imm8 predicate.
+	{
+		constexpr std::pair<int, std::string_view> rows[] = { {0x85,"VPMACSSWW"}, {0x86,"VPMACSSWD"}, {0x87,"VPMACSSDQL"},
+	                          {0x8E,"VPMACSSDD"}, {0x8F,"VPMACSSDQH"}, {0x95,"VPMACSWW"}, {0x96,"VPMACSWD"}, {0x97,"VPMACSDQL"},
+	                          {0x9E,"VPMACSDD"}, {0x9F,"VPMACSDQH"}, {0xA6,"VPMADCSSWD"}, {0xB6,"VPMADCSWD"} };
+		for (auto [idx, name] : rows) X(8, idx, name, true, Vdq, Wdq, Ldq);
+	}
+	X(8,0xA2,"VPCMOV",true,Vx,Wx,Lx);  X(8,0xA3,"VPPERM",true,Vdq,Wdq,Ldq);
+	X(8,0xC0,"VPROTB",false,Vdq,Wdq,Ib); X(8,0xC1,"VPROTW",false,Vdq,Wdq,Ib);
+	X(8,0xC2,"VPROTD",false,Vdq,Wdq,Ib); X(8,0xC3,"VPROTQ",false,Vdq,Wdq,Ib);
+	{
+		constexpr std::pair<int, std::string_view> rows[] = { {0xCC,"VPCOMB"}, {0xCD,"VPCOMW"}, {0xCE,"VPCOMD"}, {0xCF,"VPCOMQ"},
+	                          {0xEC,"VPCOMUB"}, {0xED,"VPCOMUW"}, {0xEE,"VPCOMUD"}, {0xEF,"VPCOMUQ"} };
+		for (auto [idx, name] : rows) X(8, idx, name, true, Vdq, Wdq, Ib);
+	}
+
+	// Map 9: fraction extract, rotate / shift by a register (W0: count in vvvv), and the
+	// horizontal widening adds and subtracts.
+	X(9,0x80,"VFRCZPS",false,Vx,Wx,NOP_);   X(9,0x81,"VFRCZPD",false,Vx,Wx,NOP_);
+	X(9,0x82,"VFRCZSS",false,Vdq,Wdq,NOP_); X(9,0x83,"VFRCZSD",false,Vdq,Wdq,NOP_);
+	{
+		constexpr std::string_view shifts[12] = { "VPROTB","VPROTW","VPROTD","VPROTQ", "VPSHLB","VPSHLW","VPSHLD","VPSHLQ",
+		                                          "VPSHAB","VPSHAW","VPSHAD","VPSHAQ" };
+		for (int i = 0; i < 12; ++i) X(9, 0x90 + i, shifts[i], false, Vdq, Wdq, Hdq);
+	}
+	{
+		constexpr std::pair<int, std::string_view> rows[] = { {0xC1,"VPHADDBW"}, {0xC2,"VPHADDBD"}, {0xC3,"VPHADDBQ"},
+	                          {0xC6,"VPHADDWD"}, {0xC7,"VPHADDWQ"}, {0xCB,"VPHADDDQ"}, {0xD1,"VPHADDUBW"}, {0xD2,"VPHADDUBD"},
+	                          {0xD3,"VPHADDUBQ"}, {0xD6,"VPHADDUWD"}, {0xD7,"VPHADDUWQ"}, {0xDB,"VPHADDUDQ"},
+	                          {0xE1,"VPHSUBBW"}, {0xE2,"VPHSUBWD"}, {0xE3,"VPHSUBDQ"} };
+		for (auto [idx, name] : rows) X(9, idx, name, false, Vdq, Wdq, NOP_);
+	}
+
+	// Map 10: TBM's BEXTR with an immediate control word.
+	X(10,0x10,"BEXTR",false,Gy,Ey,Id);
+#undef X
+#undef Ey
+#undef Gy
+#undef Id
+#undef Ib
+#undef Ldq
+#undef Lx
+#undef Hdq
 #undef Wdq
 #undef Wx
 #undef Vdq
@@ -1332,7 +1518,8 @@ OpcodeInfo merge(const OpcodeInfo& outer, const OpcodeInfo& entry) {
 
 	OpcodeInfo info = outer;
 	info.text = entry.text;
-	info.text16 = entry.text16;   // both names come from whichever row named the instruction
+	info.text16 = entry.text16;   // all three names come from whichever row named the instruction
+	info.text64 = entry.text64;
 	if (entry.default64 != OpcodeInfo::Default64::None) info.default64 = entry.default64;
 
 	const SIZE opSize = (outer.operands[0].size != SIZE::None) ? outer.operands[0].size : entry.operands[0].size;
@@ -1345,6 +1532,154 @@ OpcodeInfo merge(const OpcodeInfo& outer, const OpcodeInfo& entry) {
 		info.operands[i] = { entryOperand.addressingMode, (entryOperand.size != SIZE::None) ? entryOperand.size : inherited, entryOperand.value };
 	}
 	return info;
+}
+
+// The rows the resolvers below name in code: the ones a prefix column, the mod field or
+// the whole ModRM byte selects, which the flat tables have no axis for.
+using Default64 = OpcodeInfo::Default64;
+constexpr TableOperand op(ADDRESSING mode, SIZE size = SIZE::None) { return { mode, size, "" }; }
+constexpr OpcodeInfo named(std::string_view text, TableOperand op1 = {}, TableOperand op2 = {}, TableOperand op3 = {},
+                           uint8_t mandatoryPrefix = 0, std::string_view text64 = "", Default64 default64 = Default64::None) {
+	OpcodeInfo info{};
+	info.text = text;
+	info.hasRMByte = true;
+	info.operands[0] = op1;
+	info.operands[1] = op2;
+	info.operands[2] = op3;
+	info.groupNumber = -1;
+	info.text64 = text64;
+	info.default64 = default64;
+	info.mandatoryPrefix = mandatoryPrefix;
+	return info;
+}
+constexpr OpcodeInfo kBad = named("(bad)");
+
+constexpr TableOperand kEv = op(ADDRESSING::E, SIZE::v), kEw = op(ADDRESSING::E, SIZE::w), kEwv = op(ADDRESSING::E, SIZE::wv),
+                       kEy = op(ADDRESSING::E, SIZE::y), kEd = op(ADDRESSING::E, SIZE::d), kEadr = op(ADDRESSING::E, SIZE::adr),
+                       kEnone = op(ADDRESSING::E),   // a register at the operand size, memory of no stated size
+                       kGv = op(ADDRESSING::G, SIZE::v), kGy = op(ADDRESSING::G, SIZE::y), kGadr = op(ADDRESSING::G, SIZE::adr),
+                       kM = op(ADDRESSING::M), kMb = op(ADDRESSING::M, SIZE::b), kMq = op(ADDRESSING::M, SIZE::q),
+                       kMo = op(ADDRESSING::M, SIZE::o), kMv = op(ADDRESSING::M, SIZE::v), kMy = op(ADDRESSING::M, SIZE::y),
+                       kBy = op(ADDRESSING::H, SIZE::y), kIb = op(ADDRESSING::I, SIZE::b), kId = op(ADDRESSING::I, SIZE::d),
+                       kBg = op(ADDRESSING::Bg), kBe = op(ADDRESSING::Be),
+                       kKg = op(ADDRESSING::Kg), kKe = op(ADDRESSING::Ke), kKh = op(ADDRESSING::Kh);
+
+// 0F 01, group 7: descriptor tables and the like on memory; on a register, mostly one
+// instruction per whole ModRM byte (VMX, SVM, XGETBV, SWAPGS...).
+OpcodeInfo group7(uint8_t modRM, uint8_t pp) {
+	const uint8_t reg = (modRM >> 3) & 7;
+	if (modRM < 0xC0) {
+		static constexpr OpcodeInfo memoryForms[8] = { named("SGDT", kM), named("SIDT", kM), named("LGDT", kM), named("LIDT", kM),
+		                                               named("SMSW", kEwv), kBad, named("LMSW", kEw), named("INVLPG", kM) };
+		if (reg == 5) return (pp == 2) ? named("RSTORSSP", kMq, {}, {}, 0xF3) : kBad;
+		return memoryForms[reg];
+	}
+	if (reg == 4) return named("SMSW", kEwv);
+	if (reg == 6) return named("LMSW", kEw);
+	switch (modRM) {
+	case 0xC0: return named("ENCLV");     case 0xC1: return named("VMCALL");   case 0xC2: return named("VMLAUNCH");
+	case 0xC3: return named("VMRESUME");  case 0xC4: return named("VMXOFF");   case 0xC5: return named("PCONFIG");
+	case 0xC8: return named("MONITOR");   case 0xC9: return named("MWAIT");    case 0xCA: return named("CLAC");
+	case 0xCB: return named("STAC");      case 0xCF: return named("ENCLS");
+	case 0xD0: return named("XGETBV");    case 0xD1: return named("XSETBV");   case 0xD4: return named("VMFUNC");
+	case 0xD5: return named("XEND");      case 0xD6: return named("XTEST");    case 0xD7: return named("ENCLU");
+	case 0xD8: return named("VMRUN");     case 0xD9: return named("VMMCALL");  case 0xDA: return named("VMLOAD");
+	case 0xDB: return named("VMSAVE");    case 0xDC: return named("STGI");     case 0xDD: return named("CLGI");
+	case 0xDE: return named("SKINIT");    case 0xDF: return named("INVLPGA");
+	case 0xE8: return (pp == 2) ? named("SETSSBSY", {}, {}, {}, 0xF3) : (pp == 0) ? named("SERIALIZE") : kBad;
+	case 0xEA: return (pp == 2) ? named("SAVEPREVSSP", {}, {}, {}, 0xF3) : kBad;
+	case 0xEE: return named("RDPKRU");    case 0xEF: return named("WRPKRU");
+	case 0xF8: return named("SWAPGS");    case 0xF9: return named("RDTSCP");   case 0xFA: return named("MONITORX");
+	case 0xFB: return named("MWAITX");    case 0xFC: return named("CLZERO");   case 0xFD: return named("RDPRU");
+	default:   return kBad;
+	}
+}
+
+// 0F C7, group 9: CMPXCHG8B / 16B, the XSAVE supervisor forms and VMX pointers on memory;
+// the random-number and processor-ID reads on a register.
+OpcodeInfo group9(uint8_t modRM, uint8_t pp) {
+	const uint8_t reg = (modRM >> 3) & 7;
+	if (modRM < 0xC0) switch (reg) {
+		case 1: return named("CMPXCHG8B", kMq, {}, {}, 0, "CMPXCHG16B");   // the decoder widens it to m128 under REX.W
+		case 3: return named("XRSTORS", kM, {}, {}, 0, "XRSTORS64");
+		case 4: return named("XSAVEC", kM, {}, {}, 0, "XSAVEC64");
+		case 5: return named("XSAVES", kM, {}, {}, 0, "XSAVES64");
+		case 6: return (pp == 1) ? named("VMCLEAR", kMq, {}, {}, 0x66) : (pp == 2) ? named("VMXON", kMq, {}, {}, 0xF3) : named("VMPTRLD", kMq);
+		case 7: return (pp == 0) ? named("VMPTRST", kMq) : kBad;
+		default: return kBad;
+	}
+	if (reg == 6) return named("RDRAND", kEv);
+	if (reg == 7) return (pp == 2) ? named("RDPID", kEy, {}, {}, 0xF3, "", Default64::f64) : named("RDSEED", kEv);
+	return kBad;
+}
+
+// 0F AE under a 66 / F3 / F2: FSGSBASE, CET's shadow-stack ops, PTWRITE, the cache-line
+// writebacks and the WAITPKG trio. An empty row: the prefix selects nothing here.
+OpcodeInfo prefixedGroup15(uint8_t modRM, uint8_t pp) {
+	const uint8_t reg = (modRM >> 3) & 7;
+	const bool memory = modRM < 0xC0;
+	if (pp == 2) {
+		if (!memory) switch (reg) {
+			case 0: return named("RDFSBASE", kEy, {}, {}, 0xF3);
+			case 1: return named("RDGSBASE", kEy, {}, {}, 0xF3);
+			case 2: return named("WRFSBASE", kEy, {}, {}, 0xF3);
+			case 3: return named("WRGSBASE", kEy, {}, {}, 0xF3);
+			case 5: return named("INCSSPD", kEy, {}, {}, 0xF3, "INCSSPQ");
+			case 6: return named("UMONITOR", kEadr, {}, {}, 0xF3);
+			default: break;
+		}
+		else if (reg == 4) return named("PTWRITE", kEy, {}, {}, 0xF3);
+		else if (reg == 6) return named("CLRSSBSY", kMq, {}, {}, 0xF3);
+	}
+	else if (pp == 1) {
+		if (memory && reg == 6) return named("CLWB", kMb, {}, {}, 0x66);
+		if (memory && reg == 7) return named("CLFLUSHOPT", kMb, {}, {}, 0x66);
+		if (!memory && reg == 6) return named("TPAUSE", kEd, {}, {}, 0x66);
+	}
+	else if (pp == 3 && !memory && reg == 6) return named("UMWAIT", kEd, {}, {}, 0xF2);
+	return {};
+}
+
+// AVX-512's mask-register ops: VEX-encoded, sized by VEX.pp and VEX.W. An empty row for
+// anything else.
+OpcodeInfo maskOp(uint8_t opcode, const x86_64_Mnemonic::Simd& simd) {
+	using Names = std::string_view[4];   // the B / W / D / Q forms
+	static constexpr Names kand = {"KANDB","KANDW","KANDD","KANDQ"}, kandn = {"KANDNB","KANDNW","KANDND","KANDNQ"},
+	                       knot = {"KNOTB","KNOTW","KNOTD","KNOTQ"}, kor = {"KORB","KORW","KORD","KORQ"},
+	                       kxnor = {"KXNORB","KXNORW","KXNORD","KXNORQ"}, kxor = {"KXORB","KXORW","KXORD","KXORQ"},
+	                       kadd = {"KADDB","KADDW","KADDD","KADDQ"}, kmov = {"KMOVB","KMOVW","KMOVD","KMOVQ"},
+	                       kortest = {"KORTESTB","KORTESTW","KORTESTD","KORTESTQ"}, ktest = {"KTESTB","KTESTW","KTESTD","KTESTQ"},
+	                       kshiftr = {"KSHIFTRB","KSHIFTRW","KSHIFTRD","KSHIFTRQ"}, kshiftl = {"KSHIFTLB","KSHIFTLW","KSHIFTLD","KSHIFTLQ"};
+	// No prefix: W0 = word, W1 = qword. 66: W0 = byte, W1 = dword.
+	const int size = (simd.pp == 1) ? (simd.W ? 2 : 0) : (simd.W ? 3 : 1);
+	const bool plain = simd.pp <= 1;
+	if (simd.map == 1) switch (opcode) {
+		case 0x41: case 0x42: case 0x45: case 0x46: case 0x47: case 0x4A: {
+			if (!plain || !simd.L) return {};
+			const Names& names = (opcode == 0x41) ? kand : (opcode == 0x42) ? kandn : (opcode == 0x45) ? kor
+			                   : (opcode == 0x46) ? kxnor : (opcode == 0x47) ? kxor : kadd;
+			return named(names[size], kKg, kKh, kKe);
+		}
+		case 0x4B:   // KUNPCK: 66 W0 BW, no prefix W0 WD / W1 DQ
+			if (!simd.L || simd.pp > 1 || (simd.pp == 1 && simd.W)) return {};
+			return named((simd.pp == 1) ? "KUNPCKBW" : simd.W ? "KUNPCKDQ" : "KUNPCKWD", kKg, kKh, kKe);
+		case 0x44: return (plain && !simd.L) ? named(knot[size], kKg, kKe) : OpcodeInfo{};
+		case 0x90: return (plain && !simd.L) ? named(kmov[size], kKg, kKe) : OpcodeInfo{};
+		case 0x91: return (plain && !simd.L) ? named(kmov[size], kKe, kKg) : OpcodeInfo{};
+		case 0x98: return (plain && !simd.L) ? named(kortest[size], kKg, kKe) : OpcodeInfo{};
+		case 0x99: return (plain && !simd.L) ? named(ktest[size], kKg, kKe) : OpcodeInfo{};
+		case 0x92: case 0x93: {   // to / from a general register: no prefix W0 = W, 66 W0 = B, F2 W0 = D, F2 W1 = Q
+			const int gprSize = (simd.pp == 0 && !simd.W) ? 1 : (simd.pp == 1 && !simd.W) ? 0 : (simd.pp == 3) ? (simd.W ? 3 : 2) : -1;
+			if (gprSize < 0 || simd.L) return {};
+			return (opcode == 0x92) ? named(kmov[gprSize], kKg, kEy) : named(kmov[gprSize], kGy, kKe);
+		}
+		default: break;
+	}
+	if (simd.map == 3 && simd.pp == 1 && !simd.L && opcode >= 0x30 && opcode <= 0x33) {
+		const Names& names = (opcode < 0x32) ? kshiftr : kshiftl;
+		return named(names[((opcode & 1) ? 2 : 0) + simd.W], kKg, kKe, kIb);   // 30 / 32: B or W, 31 / 33: D or Q
+	}
+	return {};
 }
 
 } // namespace
@@ -1366,9 +1701,16 @@ OpcodeInfo x86_64_Mnemonic::resolvedInfo(uint32_t opcode, uint8_t modRM, bool is
 }
 
 const OpcodeInfo& x86_64_Mnemonic::threeByteRow(bool hasImm8) {
-	static constexpr OpcodeInfo plain{ "(bad)", "", true, {}, -1 };
-	static constexpr OpcodeInfo withImm{ "(bad)", "", true, { { ADDRESSING::I, SIZE::b, "" }, {}, {} }, -1 };
+	static constexpr OpcodeInfo plain{ "(unknown)", "", true, {}, -1 };
+	static constexpr OpcodeInfo withImm{ "(unknown)", "", true, { { ADDRESSING::I, SIZE::b, "" }, {}, {} }, -1 };
 	return hasImm8 ? withImm : plain;
+}
+
+const OpcodeInfo& x86_64_Mnemonic::evexRow(uint8_t map, uint8_t opcode) {
+	// Map 1's imm8 rows: PSHUFD / the shift groups (70-73), CMPPS (C2), PINSRW / PEXTRW /
+	// SHUFPS (C4-C6). Maps 2, 5 and 6 have none; every map 3 row has one.
+	const bool hasImm8 = map == 3 || (map == 1 && ((opcode >= 0x70 && opcode <= 0x73) || opcode == 0xC2 || (opcode >= 0xC4 && opcode <= 0xC6)));
+	return threeByteRow(hasImm8);
 }
 
 const std::array<OpcodeInfo, 256>& x86_64_Mnemonic::twoByteTable() {
@@ -1401,15 +1743,61 @@ const std::array<OpcodeInfo, 3072>& x86_64_Mnemonic::vexTable() {
 	return table;
 }
 
+const std::array<OpcodeInfo, 768>& x86_64_Mnemonic::xopTable() {
+	static constexpr std::array<OpcodeInfo, 768> table = buildXop();
+	return table;
+}
+
 OpcodeInfo x86_64_Mnemonic::twoByteResolvedInfo(uint32_t opcode, uint8_t modRM, const Simd& simd) {
+	const bool memory = modRM < 0xC0;
+	const uint8_t reg = (modRM >> 3) & 7;
+
 	// CET landing pads F3 0F 1E FA / FB: the hint-NOP row, promoted by its mandatory F3.
 	static constexpr OpcodeInfo endbr64{ "ENDBR64", "", true, {}, -1, false, "", OpcodeInfo::Default64::None, 0xF3 };
 	static constexpr OpcodeInfo endbr32{ "ENDBR32", "", true, {}, -1, false, "", OpcodeInfo::Default64::None, 0xF3 };
 	if (opcode == 0x1E && simd.pp == 2 && (modRM == 0xFA || modRM == 0xFB)) return (modRM == 0xFA) ? endbr64 : endbr32;
-	// SSE3 MONITOR / MWAIT: 0F 01 C8 / C9, two register forms of the (unbuilt) group 7.
-	static constexpr OpcodeInfo monitor{ "MONITOR", "", true, {}, -1 };
-	static constexpr OpcodeInfo mwait{ "MWAIT", "", true, {}, -1 };
-	if (opcode == 0x01 && (modRM == 0xC8 || modRM == 0xC9)) return (modRM == 0xC8) ? monitor : mwait;
+
+	switch (opcode) {
+	case 0x00: {   // group 6: LDT / task register, segment checks
+		static constexpr OpcodeInfo group6[8] = { named("SLDT", kEwv), named("STR", kEwv), named("LLDT", kEw), named("LTR", kEw),
+		                                          named("VERR", kEw), named("VERW", kEw), kBad, kBad };
+		return group6[reg];
+	}
+	case 0x01: return group7(modRM, simd.pp);
+	case 0xC7: return group9(modRM, simd.pp);
+	case 0xAE:
+		if (simd.pp) {
+			const OpcodeInfo row = prefixedGroup15(modRM, simd.pp);
+			if (!row.text.empty()) return row;
+		}
+		break;
+	case 0x18:   // the PREFETCHh group's register forms are reserved hint NOPs
+		if (!memory) return named("NOP", kEv);
+		break;
+	case 0x1C:
+		if (memory && reg == 0 && simd.pp == 0) return named("CLDEMOTE", kMb);
+		break;
+	case 0x1E:   // F3 0F 1E /1 on a register: CET's shadow-stack pointer read
+		if (!memory && reg == 1 && simd.pp == 2) return named("RDSSPD", kEy, {}, {}, 0xF3, "RDSSPQ");
+		break;
+	case 0x1A: case 0x1B: {   // MPX: the prefix picks the op; with none, BNDLDX / BNDSTX on memory, a NOP on a register
+		const bool load = opcode == 0x1A;
+		// Bounds checks take a register or an address at the full width, whatever REX.W says.
+		static constexpr OpcodeInfo checkLower = named("BNDCL", kBg, kEnone, {}, 0xF3, "", Default64::f64);
+		static constexpr OpcodeInfo checkUpper = named("BNDCU", kBg, kEnone, {}, 0xF2, "", Default64::f64);
+		static constexpr OpcodeInfo checkUpperNot = named("BNDCN", kBg, kEnone, {}, 0xF2, "", Default64::f64);
+		switch (simd.pp) {
+		case 1: return load ? named("BNDMOV", kBg, kBe, {}, 0x66) : named("BNDMOV", kBe, kBg, {}, 0x66);
+		case 2: return load ? checkLower : named("BNDMK", kBg, kM, {}, 0xF3);
+		case 3: return load ? checkUpper : checkUpperNot;
+		default:
+			if (memory) return load ? named("BNDLDX", kBg, kM) : named("BNDSTX", kM, kBg);
+			break;
+		}
+		break;
+	}
+	default: break;
+	}
 
 	OpcodeInfo outer = (simd.pp && !prefixedTable()[(simd.pp - 1) * 256 + opcode].text.empty())
 		? prefixedTable()[(simd.pp - 1) * 256 + opcode] : twoByteTable()[opcode];
@@ -1423,12 +1811,23 @@ OpcodeInfo x86_64_Mnemonic::twoByteResolvedInfo(uint32_t opcode, uint8_t modRM, 
 			}
 
 	// 0F 12 / 0F 16 with no memory operand move between the halves of two registers.
-	if (!outer.mandatoryPrefix && modRM >= 0xC0 && (opcode == 0x12 || opcode == 0x16))
+	if (!outer.mandatoryPrefix && !memory && (opcode == 0x12 || opcode == 0x16))
 		outer.text = (opcode == 0x12) ? "MOVHLPS" : "MOVLHPS";
 
+	// A 66 / F3 / F2 that selects no form of an MMX / SSE op is not a prefix the CPU skips:
+	// that opcode does not exist (#UD; F2 0F D7 is no REPNE PMOVMSKB). The row keeps its
+	// operands, so the length still holds.
+	if (simd.pp && !outer.mandatoryPrefix)
+		for (const auto& operand : outer.operands)
+			if (operand.addressingMode == ADDRESSING::V || operand.addressingMode == ADDRESSING::W
+			    || operand.addressingMode == ADDRESSING::P || operand.addressingMode == ADDRESSING::Q) {
+				outer.text = "(bad)";
+				break;
+			}
+
 	if (outer.groupNumber <= 0) return outer;
-	const int group = (outer.groupNumber == 15 && modRM >= 0xC0) ? 17 : outer.groupNumber;
-	return merge(outer, twoByteGroupTable()[(group - 8) * 8 + ((modRM >> 3) & 0x07)]);
+	const int group = (outer.groupNumber == 15 && !memory) ? 17 : outer.groupNumber;
+	return merge(outer, twoByteGroupTable()[(group - 8) * 8 + reg]);
 }
 
 OpcodeInfo x86_64_Mnemonic::threeByteResolvedInfo(uint8_t opcode, const Simd& simd) {
@@ -1436,14 +1835,56 @@ OpcodeInfo x86_64_Mnemonic::threeByteResolvedInfo(uint8_t opcode, const Simd& si
 	static constexpr OpcodeInfo crc32b{ "CRC32", "", true, { { ADDRESSING::G, SIZE::y, "" }, { ADDRESSING::E, SIZE::b, "" }, {} }, -1, false, "", OpcodeInfo::Default64::None, 0xF2 };
 	static constexpr OpcodeInfo crc32v{ "CRC32", "", true, { { ADDRESSING::G, SIZE::y, "" }, { ADDRESSING::E, SIZE::v, "" }, {} }, -1, false, "", OpcodeInfo::Default64::None, 0xF2 };
 	if (simd.map == 2 && simd.pp == 3 && (opcode & 0xFE) == 0xF0) return (opcode & 1) ? crc32v : crc32b;
+
+	// The general-register ops at the top of 0F 38, each prefix column its own instruction.
+	if (simd.map == 2) switch (opcode) {
+	case 0xF0: case 0xF1:   // MOVBE: a 66 here is the operand size, not part of the opcode
+		if (simd.pp <= 1) return (opcode == 0xF0) ? named("MOVBE", kGv, kMv) : named("MOVBE", kMv, kGv);
+		break;
+	case 0xF5:
+		if (simd.pp == 1) return named("WRUSSD", kMy, kGy, {}, 0x66, "WRUSSQ");
+		break;
+	case 0xF6:
+		if (simd.pp == 0) return named("WRSSD", kMy, kGy, {}, 0, "WRSSQ");
+		if (simd.pp == 1) return named("ADCX", kGy, kEy, {}, 0x66);
+		if (simd.pp == 2) return named("ADOX", kGy, kEy, {}, 0xF3);
+		break;
+	case 0xF8:   // a 64-byte store / enqueue to the address in a register of the address size
+		if (simd.pp == 1) return named("MOVDIR64B", kGadr, kM, {}, 0x66);
+		if (simd.pp == 2) return named("ENQCMDS", kGadr, kM, {}, 0xF3);
+		if (simd.pp == 3) return named("ENQCMD", kGadr, kM, {}, 0xF2);
+		break;
+	case 0xF9:
+		if (simd.pp == 0) return named("MOVDIRI", kMy, kGy);
+		break;
+	case 0x80: case 0x81: case 0x82:   // TLB invalidation: a 64-bit type register in long mode, whatever REX.W says
+		if (simd.pp == 1) return named((opcode == 0x80) ? "INVEPT" : (opcode == 0x81) ? "INVVPID" : "INVPCID", kGy, kMo, {}, 0x66, "", Default64::f64);
+		break;
+	default: break;
+	}
 	if (simd.pp > 1) return threeByteRow(simd.map == 3);   // only the none / 66 columns are tabulated
 
 	const OpcodeInfo& row = threeByteTable()[((simd.map - 2) * 2 + simd.pp) * 256 + opcode];
-	return row.text.empty() ? threeByteRow(simd.map == 3) : row;
+	if (!row.text.empty()) return row;
+
+	// Under 66 an SSSE3 MMX row is its XMM twin, as in the 0F map.
+	if (simd.pp == 1) {
+		OpcodeInfo twin = threeByteTable()[(simd.map - 2) * 2 * 256 + opcode];
+		if (!twin.text.empty() && twin.operands[0].addressingMode == ADDRESSING::P) {
+			for (auto& operand : twin.operands)
+				if (operand.addressingMode == ADDRESSING::P || operand.addressingMode == ADDRESSING::Q)
+					operand.addressingMode = (operand.addressingMode == ADDRESSING::P) ? ADDRESSING::V : ADDRESSING::W;
+			twin.mandatoryPrefix = 0x66;
+			return twin;
+		}
+	}
+	return threeByteRow(simd.map == 3);
 }
 
 OpcodeInfo x86_64_Mnemonic::vexResolvedInfo(uint8_t opcode, uint8_t modRM, const Simd& simd) {
 	const uint8_t map = simd.map, pp = simd.pp;
+	if (const OpcodeInfo mask = maskOp(opcode, simd); !mask.text.empty()) return mask;
+
 	OpcodeInfo info = vexTable()[((map - 1) * 4 + pp) * 256 + opcode];
 	if (info.text.empty()) return threeByteRow(map == 3);   // unnamed: ModRM (+ imm8 in 0F 3A), so the length holds
 
@@ -1458,9 +1899,42 @@ OpcodeInfo x86_64_Mnemonic::vexResolvedInfo(uint8_t opcode, uint8_t modRM, const
 		if (opcode & 1) info.operands[0].size = info.operands[2].size = SIZE::None;
 		else info.operands[1].size = SIZE::dq;
 	}
+	// FMA4 under W1: imm8[7:4] is the third source and ModRM.rm the fourth.
+	const bool fma4 = map == 3 && pp == 1 && ((opcode >= 0x5C && opcode <= 0x5F) || (opcode >= 0x68 && opcode <= 0x6F) || (opcode >= 0x78 && opcode <= 0x7F));
+	if (fma4 && simd.W) std::swap(info.operands[1], info.operands[2]);
 
 	if (info.groupNumber <= 0) return info;
 	return merge(info, twoByteGroupTable()[(info.groupNumber - 8) * 8 + ((modRM >> 3) & 0x07)]);
+}
+
+OpcodeInfo x86_64_Mnemonic::xopResolvedInfo(uint8_t opcode, uint8_t modRM, const Simd& simd) {
+	// Unnamed rows keep their map's shape, so the length holds: imm8 in map 8, imm32 in map 10.
+	static constexpr OpcodeInfo unknown8  = named("(unknown)", kIb);
+	static constexpr OpcodeInfo unknown9  = named("(unknown)");
+	static constexpr OpcodeInfo unknown10 = named("(unknown)", kId);
+	const uint8_t map = simd.map, reg = (modRM >> 3) & 7;
+
+	// TBM and LWP groups: the destination is vvvv (a general register), the source ModRM.rm.
+	if (map == 9 && (opcode == 0x01 || opcode == 0x02)) {
+		static constexpr std::string_view tbm1[8] = { "", "BLCFILL", "BLSFILL", "BLCS", "TZMSK", "BLCIC", "BLSIC", "T1MSKC" };
+		static constexpr std::string_view tbm2[8] = { "", "BLCMSK", "", "", "", "", "BLCI", "" };
+		const std::string_view name = (opcode == 0x01) ? tbm1[reg] : tbm2[reg];
+		return name.empty() ? kBad : named(name, kBy, kEy);
+	}
+	if (map == 9 && opcode == 0x12)
+		return (reg == 0) ? named("LLWPCB", kEy) : (reg == 1) ? named("SLWPCB", kEy) : kBad;
+	if (map == 10 && opcode == 0x12) {
+		static constexpr OpcodeInfo badWithImm32 = named("(bad)", kId);
+		return (reg == 0) ? named("LWPINS", kBy, kEd, kId) : (reg == 1) ? named("LWPVAL", kBy, kEd, kId) : badWithImm32;
+	}
+
+	OpcodeInfo info = xopTable()[(map - 8) * 256 + opcode];
+	if (info.text.empty()) return (map == 8) ? unknown8 : (map == 10) ? unknown10 : unknown9;
+	// XOP.W swaps two sources: VPCMOV / VPPERM take imm8[7:4] before ModRM.rm, and the
+	// register rotates / shifts take their count from ModRM.rm instead of vvvv.
+	if (simd.W && ((map == 8 && (opcode == 0xA2 || opcode == 0xA3)) || (map == 9 && opcode >= 0x90 && opcode <= 0x9B)))
+		std::swap(info.operands[1], info.operands[2]);
+	return info;
 }
 
 } // namespace voidwalk

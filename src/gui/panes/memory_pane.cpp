@@ -3,12 +3,14 @@
 #include "gui/theme/theme.hpp"
 
 #include <QComboBox>
+#include <QFontMetrics>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
-#include <QListView>
 #include <QSignalBlocker>
 #include <QSizePolicy>
+#include <QTableView>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -17,17 +19,38 @@
 namespace gui {
 
 void HexModel::reload() {
+	setWindow(0);
+}
+
+void HexModel::setWindow(std::uint64_t first) {
 	beginResetModel();
 	const std::uint64_t size = (session_ && session_->loaded()) ? session_->binarySize() : 0;
-	rows_ = static_cast<int>(std::min<std::uint64_t>((size + 15) / 16, INT_MAX));
+	const std::uint64_t total = size / 16 + (size % 16 != 0);
+	first_ = std::min(first, total);
+	rows_ = static_cast<int>(std::min<std::uint64_t>(total - first_, static_cast<std::uint64_t>(maxRows_)));
 	endResetModel();
+}
+
+int HexModel::showFileRow(std::uint64_t fileRow) {
+	if (fileRow < first_ || fileRow - first_ >= static_cast<std::uint64_t>(rows_)) {
+		const std::uint64_t half = static_cast<std::uint64_t>(maxRows_) / 2;
+		setWindow(fileRow > half ? fileRow - half : 0);   // room to scroll both ways
+	}
+	return static_cast<int>(fileRow - first_);
 }
 
 QVariant HexModel::data(const QModelIndex& index, int role) const {
 	if (role != Qt::DisplayRole || !session_ || !index.isValid() || index.row() >= rows_) return {};
 
-	const std::uint64_t base = static_cast<std::uint64_t>(index.row()) * 16;
-	const std::vector<uint8_t> data = session_->bytes(base, 16);
+	const std::uint64_t base = (first_ + static_cast<std::uint64_t>(index.row())) * 16;
+	std::vector<uint8_t> data;
+	try {
+		data = session_->bytes(base, 16);
+	}
+	catch (const voidwalk::FileChanged&) {
+		session_->readFailed();
+		return {};
+	}
 
 	QString hexPart;
 	QString ascii;
@@ -74,11 +97,28 @@ MemoryPane::MemoryPane(QWidget* parent)
 	populateSections(); // seed with the "Jump to…" placeholder
 
 	model_ = new HexModel(this);
-	view_ = new QListView(this);
+	// A QTableView, not a QListView: a QListView lays out every row up front and
+	// keeps two ints per row, ~16 B with growth slack - 257 MB and a 1.4 s stall on a
+	// 269 MB file. Fixed-height rows behind a hidden header keep nothing per row.
+	view_ = new QTableView(this);
 	view_->setModel(model_);
 	view_->setFont(monoFont());
-	view_->setUniformItemSizes(true); // lets the view size every row from one
+	const QFontMetrics metrics(view_->font());
+	view_->verticalHeader()->setVisible(false);
+	view_->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+	view_->verticalHeader()->setDefaultSectionSize(metrics.height() + 4);   // + the theme's 2px item padding
+	model_->setMaxRows((INT_MAX - (1 << 20)) / view_->verticalHeader()->defaultSectionSize());
+	view_->horizontalHeader()->setVisible(false);
+	// One column, never narrower than a full row (+ the theme's 8px side padding),
+	// so a narrow dock scrolls sideways instead of cutting off the ASCII gutter.
+	view_->horizontalHeader()->setMinimumSectionSize(
+		metrics.horizontalAdvance(QString(HexModel::kRowChars, QLatin1Char('0'))) + 16);
+	view_->horizontalHeader()->setStretchLastSection(true);
+	view_->setShowGrid(false);
+	view_->setWordWrap(false);
+	view_->setFrameShape(QFrame::NoFrame);   // not via QSS: a border there turns off scroll-by-blit
 	view_->setSelectionMode(QAbstractItemView::SingleSelection);
+	view_->setSelectionBehavior(QAbstractItemView::SelectRows);
 	layout->addWidget(view_);
 
 	connect(sectionBox_, QOverload<int>::of(&QComboBox::activated), this, [this](int idx) {
@@ -94,6 +134,8 @@ MemoryPane::MemoryPane(QWidget* parent)
 		const std::uint64_t value = text.toULongLong(&ok, 16);
 		if (ok)
 			gotoOffset(value);
+		else
+			emit message(tr("\"%1\" is not a hex offset.").arg(gotoBox_->text().trimmed()));
 	});
 }
 
@@ -106,8 +148,12 @@ void MemoryPane::populateSections() {
 
 	if (session_ && session_->loaded()) {
 		for (const SectionInfo& s : session_->sections()) {
+			// .bss has no bytes in the file: its offset points at something else.
+			if (s.name == ".bss") continue;
+			// The core's read-only bucket also holds PE's .pdata, .xdata and the like.
+			const QString name = s.name == ".rodata" ? tr("read-only") : QString::fromStdString(s.name);
 			sectionBox_->addItem(QString("%1  (off 0x%2, %3 bytes)")
-				.arg(QString::fromStdString(s.name))
+				.arg(name)
 				.arg(s.offset, 0, 16)
 				.arg(s.size));
 			const int i = sectionBox_->count() - 1;
@@ -129,12 +175,18 @@ void MemoryPane::refresh() {
 	view_->scrollToTop();
 }
 
-void MemoryPane::gotoOffset(std::uint64_t offset) {
-	const int rows = model_->rowCount();
-	if (rows == 0) return;
-	const QModelIndex idx = model_->index(static_cast<int>(std::min<std::uint64_t>(offset / 16, rows - 1)));
+bool MemoryPane::gotoOffset(std::uint64_t offset) {
+	if (model_->rowCount() == 0) return false;
+	const std::uint64_t size = session_->binarySize();
+	if (offset >= size) {
+		emit message(tr("0x%1 is past the end of the file (%2 bytes).").arg(offset, 0, 16).arg(size));
+		return false;
+	}
+	const int row = model_->showFileRow(offset / 16);   // may reset the model
+	const QModelIndex idx = model_->index(row);
 	view_->setCurrentIndex(idx);
 	view_->scrollTo(idx, QAbstractItemView::PositionAtTop);
+	return true;
 }
 
 } // namespace gui

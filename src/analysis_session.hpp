@@ -23,6 +23,17 @@ struct DecodeState {
 	bool fileChanged = false;
 };
 
+// The same handoff for a load: beginOpen()'s worker fills it in, then clears `running`.
+// On failure `disassembler` is null and `error` says why.
+struct OpenState {
+	std::atomic<bool> running{true};
+	std::string path;
+	std::string format;
+	std::string error;
+	std::shared_ptr<AddressSpace> space;
+	std::shared_ptr<Disassembler> disassembler;
+};
+
 // Everything a frontend needs from a loaded binary that is not presentation: the
 // address space, the disassembler, and the decode worker. Frontends subclass it and
 // add only their own view state.
@@ -31,6 +42,12 @@ struct DecodeState {
 // are always replaced together. adopt() is the only thing that does so.
 class Session {
 public:
+	// What a frontend's symbol list may hold: at most this many functions and this many
+	// strings, read from at most this much of each data section and of all of them.
+	static constexpr size_t kMaxSymbols = 50000;
+	static constexpr uint64_t kMaxSectionScan = 256 * 1024;
+	static constexpr uint64_t kMaxScanBytes = 4 * 1024 * 1024;
+
 	Session() = default;
 	virtual ~Session() = default;
 
@@ -41,8 +58,18 @@ public:
 
 	// Loads a binary, replacing whatever was loaded before, and starts a decode.
 	// Returns false and leaves the previous binary in place on failure, with the
-	// reason in status().
+	// reason in status(). `path` is UTF-8. Blocks for the header parse (not the
+	// decode); an event loop should use the calls below.
 	bool open(const std::string& path);
+
+	// open() without blocking: beginOpen() returns at once, the previous binary stays
+	// loaded and usable, and once isOpening() reads false finishOpen() installs the
+	// result with open()'s return value and status(). A second beginOpen() cancels the
+	// first; cancelOpen() drops it, leaving everything as it was.
+	void beginOpen(const std::string& path);
+	bool isOpening() const { return openState_ && openState_->running.load(std::memory_order_acquire); }
+	bool finishOpen();
+	void cancelOpen();
 
 	// True once a binary has been loaded successfully.
 	bool loaded() const { return disassembler_ != nullptr; }
@@ -76,6 +103,11 @@ public:
 	// Rethrows, on the calling (UI) thread, a FileChanged the decode worker hit, so
 	// it exits through the same path as a FileChanged from a UI-thread read.
 	void throwIfFileChanged() const;
+
+	// True when the loaded file was modified, replaced or deleted since it was opened: the
+	// rows may no longer match its bytes, so offer to open filePath() again. Costs a
+	// stat(), so poll it on focus or a slow timer, not per frame.
+	bool changedOnDisk() const;
 
 	void compact();
 
@@ -124,9 +156,11 @@ protected:
 	std::string status_;
 	std::shared_ptr<DecodeState> decodeState_;
 	uint64_t decodeGeneration_ = 0;
+	std::shared_ptr<OpenState> openState_;   // null unless an open is under way
 
-	// Declared LAST so it is destroyed - and therefore joined - before decodeState_,
+	// Declared LAST so they are destroyed - and therefore joined - before the state,
 	// disassembler_ and space_ are torn down.
+	std::jthread openThread_;
 	std::jthread decodeThread_;
 };
 

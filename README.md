@@ -34,7 +34,7 @@ The first lines of output for `/bin/ls` on Debian 13:
 0000475a:  e8 91 fb ff ff           CALL        0x42f0
 ```
 
-On Windows, or for the terminal UI and desktop app, [build from source](#build-from-source).
+On Windows, or for the terminal UI and desktop app, [build from source](#build-from-source). Release v0.1.0 does not name AES and SHA instructions yet; a source build does.
 
 ## What it does
 
@@ -47,7 +47,7 @@ On Windows, or for the terminal UI and desktop app, [build from source](#build-f
 
 ### Disassembling
 
-- Decodes x86 and x86-64, including x87, MMX, SSE and AVX
+- Decodes x86 and x86-64, including x87, MMX, SSE, AVX, AES and SHA
 - Disassembles `.text` sections in ELF and executable sections in PE
 - Resolves branch and call targets to absolute addresses, and shows the raw bytes of every instruction
 - On `/bin/ls` (x86-64, Debian 13), all 22,523 instructions start at the same addresses as in GNU `objdump`
@@ -61,10 +61,11 @@ On Windows, or for the terminal UI and desktop app, [build from source](#build-f
 | One-byte opcodes | The full map, including extension groups and the x87 FPU |
 | `0F` map | `Jcc`, `SETcc`, `CMOVcc`, `MOVZX`/`MOVSX`, bit operations, `SYSCALL` and more, plus `ENDBR32`/`ENDBR64` |
 | SIMD | MMX, SSE to SSE4.2 (mandatory `66`/`F2`/`F3` forms, `0F 38` and `0F 3A` maps), 3DNow! |
+| Crypto | AES, SHA, PCLMULQDQ |
 | VEX | AVX, AVX2, FMA, BMI1, BMI2 |
 | Long mode | REX, `R8` to `R15`, RIP-relative addressing, 64-bit operand defaults |
 
-AES and SHA instructions are measured correctly but shown as `(bad)`. AVX-512 (EVEX) is not decoded: it also shows as `(bad)`, and the lines right after it can be wrong.
+AVX-512 (EVEX) instructions are decoded to the right length but shown as `(unknown)`.
 
 </details>
 
@@ -76,7 +77,7 @@ AES and SHA instructions are measured correctly but shown as `(bad)`. AVX-512 (E
 | Terminal UI | Disassembly, symbol, memory, register and stack panes. You can open another file without restarting |
 | Desktop app | Syntax-colored disassembly, a symbol sidebar, a hex view of the whole file, a registers pane, go to address, drag and drop, and dark and light themes |
 
-In the desktop app's sidebar, call targets and the entry point jump to code, and strings open in the memory view. Function names such as `sub_0042F0` are generated from addresses, because symbol tables are not read yet. The terminal UI and desktop app both list MMX, SSE, AVX and AVX-512 register groups, but register and stack values are placeholders until there is a debugger.
+In the desktop app's sidebar, call targets and the entry point jump to code, and strings open in the memory view. Function names such as `sub_0042F0` are generated from addresses, because symbol tables are not read yet. The terminal UI and desktop app both list MMX, SSE, AVX and AVX-512 register groups, but there are no real register or stack values until there is a debugger. Each symbol list stops at 50,000 functions and 50,000 strings, and says so.
 
 ## Usage
 
@@ -84,13 +85,14 @@ In the desktop app's sidebar, call targets and the entry point jump to code, and
 voidwalk                              open the desktop app
 voidwalk --gui [binary]               open the desktop app, optionally loading <binary>
 voidwalk [--tui] <binary>             open the terminal UI
+voidwalk --tui                        open the terminal UI and pick a file there
 voidwalk --print <binary> [out...]    disassemble to stdout (and to each extra file given)
 voidwalk --dump-hex <binary>          hex dump
 voidwalk --json <binary>              sections and disassembly as one JSON document
 voidwalk --help                       show usage
 ```
 
-The format and architecture are detected from the file, so there is no flag for them. For example, `voidwalk --print /bin/ls listing.asm` writes the disassembly to the terminal and to `listing.asm`.
+The format and architecture are detected from the file, so there is no flag for them. Every error exits with status 1, including a file with no code or an architecture that cannot be decoded yet. For example, `voidwalk --print /bin/ls listing.asm` writes the disassembly to the terminal and to `listing.asm`.
 
 <details>
 <summary>JSON output</summary>
@@ -112,6 +114,8 @@ Output gets very large on big binaries: a 36 MB executable gives about 500 MB of
 | Action | Terminal UI | Desktop app |
 |---|---|---|
 | Open a file | <kbd>Ctrl</kbd>+<kbd>O</kbd> or <kbd>o</kbd> | <kbd>Ctrl</kbd>+<kbd>O</kbd>, or drag and drop |
+| Follow a call or jump | <kbd>Ctrl</kbd>+click | <kbd>Ctrl</kbd>+click |
+| Go back or forward | <kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd>, or <kbd>-</kbd>/<kbd>=</kbd> | <kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd>, or mouse side buttons |
 | Go to an address | <kbd>g</kbd> or <kbd>Ctrl</kbd>+<kbd>G</kbd> | Address field in the toolbar |
 | Show or hide the symbol sidebar | <kbd>Ctrl</kbd>+<kbd>B</kbd> | <kbd>Ctrl</kbd>+<kbd>B</kbd> |
 | Filter symbols | <kbd>/</kbd> | Filter box |
@@ -207,6 +211,10 @@ The suite needs neither Qt nor FTXUI and has more than 200 checks. They cover th
 
 CI runs the suite on Ubuntu and Windows on every push. Crash-isolated checks, including the concurrency ones, are skipped on Windows. For conclusive memory-safety results, configure with `-DVOIDWALK_SANITIZE=ON`.
 
+## Opening untrusted files
+
+voidwalk only reads the binary and never runs it. Section sizes, counts and offsets are checked against the real file size, and control characters in file names and error messages are shown as text. The build turns on the compiler's hardening options where they are supported. If a file still crashes voidwalk or makes it use far too much memory, please [open an issue](https://github.com/mnaomii/voidwalk/issues).
+
 ## Status and roadmap
 
 Linux and Windows are tested in CI. macOS is untested.
@@ -215,15 +223,12 @@ The command line, terminal UI, desktop app, ELF and PE parsing, IA-32 and AMD64 
 
 | Missing | What happens now |
 |---|---|
-| Debugger | Run and step controls and register and stack panes exist, with nothing behind them |
+| Debugger | Run and step controls are there but disabled; the register and stack panes have no values to show |
 | AI code explanations | The desktop app has an assistant pane and settings (off by default), but no backend |
 | Editing instructions | You can edit them in the desktop app, but they cannot be reassembled |
 | ARM32 and AArch64 decoding | Files are detected. The desktop app shows their raw bytes; `--print` and `--json` report an error |
-| AES and SHA names | Shown as `(bad)`, with the right length |
-| AVX-512 | Shown as `(bad)`, and the lines right after it can be wrong |
+| AVX-512 names | Shown as `(unknown)` |
 | Symbol and import tables | Not read |
-
-Zero padding at the end of a PE code section also shows up as instructions.
 
 The goal is a complete static and dynamic analysis toolkit, usable from the command line, the terminal and the desktop.
 

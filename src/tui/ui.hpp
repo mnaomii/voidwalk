@@ -1,7 +1,18 @@
 #pragma once
 #include "tui/session.hpp"
 
+#include "ftxui/component/component_base.hpp"
+#include "ftxui/component/screen_interactive.hpp"
+#include "ftxui/screen/terminal.hpp"
+
+#include <functional>
+
 namespace tui {
+
+// The whole screen as one component: what UI::start() runs. `terminalSize` is
+// asked every frame; the tests pass a fixed one.
+ftxui::Component makeAppView(Session& session, ftxui::ScreenInteractive& screen,
+                             std::function<ftxui::Dimensions()> terminalSize);
 
 // Owns the Session and the FTXUI screen loop. Layout and vocabulary follow the
 // Qt MainWindow one-to-one (ANSI 16 colours, CP437 glyphs):

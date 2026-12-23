@@ -6,26 +6,53 @@ namespace voidwalk {
 
 // Loads a binary and starts decoding it. Keeps the previous binary on failure.
 bool Session::open(const std::string& path) {
-	std::shared_ptr<AddressSpace> newSpace;
-	std::shared_ptr<Disassembler> newDisassembler;
-	// std::exception, not runtime_error: AddressSpace throws length_error (a
-	// logic_error) for a truncated or malformed file, which a runtime_error catch
-	// lets through - straight out of the caller's event loop.
-	try {
-		newSpace = std::make_shared<AddressSpace>(path);
-		make_disassembler(*newSpace, &newDisassembler);
-	}
-	catch (const std::exception& e) {
-		setStatus(std::string("Open failed: ") + e.what());
+	beginOpen(path);
+	openThread_.join();
+	return finishOpen();
+}
+
+// Maps and parses `path` on a worker; finishOpen() collects the result.
+void Session::beginOpen(const std::string& path) {
+	cancelOpen();
+	auto opening = std::make_shared<OpenState>();
+	opening->path = path;
+	// Only the state is captured, never `this`: see runDecode().
+	openThread_ = std::jthread([state = opening](std::stop_token stopToken) {
+		// std::exception, not runtime_error: AddressSpace throws length_error (a
+		// logic_error) for a file it cannot open or that ends mid-header.
+		try {
+			state->space = std::make_shared<AddressSpace>(state->path);
+			make_disassembler(*state->space, &state->disassembler, {}, stopToken);
+			bool isElf = false, isPe = false;
+			determine_filetype(*state->space, isElf, isPe);
+			state->format = isElf ? "ELF" : "PE";
+		}
+		catch (const std::exception& e) {
+			state->error = e.what();
+			state->disassembler.reset();
+		}
+		// Release so a reader that sees running==false also sees everything above.
+		state->running.store(false, std::memory_order_release);
+	});
+	openState_ = std::move(opening);
+}
+
+bool Session::finishOpen() {
+	if (!openState_ || isOpening()) return false;
+	const std::shared_ptr<OpenState> opened = std::move(openState_);
+	openState_.reset();
+	if (!opened->disassembler) {
+		setStatus("Open failed: " + opened->error);
 		return false;
 	}
-
-	bool isElf = false, isPe = false;
-	determine_filetype(*newSpace, isElf, isPe);
-
-	adopt(std::move(newSpace), std::move(newDisassembler), path, isElf ? "ELF" : "PE");
-	setStatus("Loaded " + path);
+	setStatus("Loaded " + opened->path);
+	adopt(std::move(opened->space), std::move(opened->disassembler), std::move(opened->path), std::move(opened->format));
 	return true;
+}
+
+void Session::cancelOpen() {
+	openThread_ = {};   // asks it to stop, then joins
+	openState_.reset();
 }
 
 // Installs a binary and starts a decode sweep over it.
@@ -69,6 +96,9 @@ void Session::runDecode() {
 			(void)space; // held only to keep the AddressSpace alive under the worker
 			try {
 				disasm->decode(stopToken);
+				// Not an error to the core, but a view with no rows has to say why.
+				if (disasm->readyInstructions() == 0 && !stopToken.stop_requested())
+					state->note = "The code section is empty.";
 			}
 			catch (const FileChanged& e) {
 				// Can't cross threads: flag it for throwIfFileChanged() on the UI thread.
@@ -97,6 +127,10 @@ bool Session::is64bit() const {
 void Session::throwIfFileChanged() const {
 	if (decodeState_ && !isDecoding() && decodeState_->fileChanged)
 		throw FileChanged(decodeState_->note);
+}
+
+bool Session::changedOnDisk() const {
+	return space_ && space_->changedOnDisk();
 }
 
 // The worker's error message, readable only once the worker has stopped.

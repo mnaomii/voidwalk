@@ -73,6 +73,15 @@
     <ClCompile Include="..\src\tui\ui.cpp">
       <Filter>TUI</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\tui\widgets.cpp">
+      <Filter>TUI</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\tui\syntax.cpp">
+      <Filter>TUI</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\tui\panes\symbols_pane.cpp">
+      <Filter>TUI</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\gui\gui_main.cpp">
       <Filter>GUI</Filter>
     </ClCompile>
@@ -242,6 +251,16 @@
     </ClInclude>
     <ClInclude Include="..\src\tui\ui.hpp">
       <Filter>TUI</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\tui\widgets.hpp">
+      <Filter>TUI</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\tui\syntax.hpp">
+      <Filter>TUI</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\machine_info.h" />
+    <ClInclude Include="..\src\machine_info.hpp">
+      <Filter>Core</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>

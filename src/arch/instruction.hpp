@@ -15,9 +15,9 @@ namespace voidwalk {
 // targets for the symbol sidebar, jump direction for the NOTES column), so they
 // never re-parse the text for it. No operand list or length survives decoding.
 //
-// Subclassed once per architecture. Instances are heap-allocated and owned by an
-// InstructionStore; the decoder hands ownership over via push_back and never
-// touches them again.
+// Subclassed once per architecture. Built only to render one row on demand
+// (Decoder::decodeLineString) and dropped right after: a sweep keeps a Row per
+// instruction, never an Instruction.
 class Instruction {
 public:
 	// What the instruction does to control flow.
@@ -34,7 +34,8 @@ protected:
 
 	// The rendered line, as "<MNEMONIC> \t<operands>" - note the literal space
 	// before the tab, and that an operand-less instruction still carries both.
-	// "(bad)" for anything the decoder rejected, with no tab at all.
+	// "(bad)" for anything the decoder rejected, "(unknown)" for an instruction it
+	// measured but cannot name: both with no tab at all.
 	// gui::formatDisasmText depends on exactly this shape.
 	std::string instructionText;
 
@@ -52,8 +53,20 @@ public:
 	virtual ~Instruction() = default;
 };
 
+// What a sweep keeps per instruction: only what a scan over every row needs. The
+// text is not here - it is re-decoded from the file for the rows actually shown
+// (Disassembler::decodeLineString), since the bytes plus the vaddr fully decide it.
+// The vaddr lives beside it, in Disassembler::getInstructionAddresses().
+struct Row {
+	uint64_t target = 0;   // absolute direct-branch target; 0 when indirect or not a branch
+	uint32_t section = 0;  // index into Sections::text, to find the bytes again
+	uint8_t length = 0;    // bytes the instruction occupies, 1..15 on x86
+	Instruction::Flow flow = Instruction::Flow::None;
+};
+static_assert(sizeof(Row) == 16, "Row is per instruction: millions of them on a big binary");
+
 // Where a sweep's decoded instructions accumulate. Chunked rather than contiguous
 // because the decode worker appends to it while the UI reads it; see chunk_store.hpp.
-using InstructionStore = ChunkStore<std::unique_ptr<Instruction>>;
+using InstructionStore = ChunkStore<Row>;
 
 } // namespace voidwalk

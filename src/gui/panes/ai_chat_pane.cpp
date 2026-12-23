@@ -1,4 +1,5 @@
 #include "gui/panes/ai_chat_pane.hpp"
+#include "gui/plain_text.hpp"
 
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -54,6 +55,12 @@ void AiChatPane::onSend() {
 	if (text.isEmpty()) return;
 
 	appendTurn(tr("You"), text);
+	// Checked where the request would start, so a stored or hand-edited value counts.
+	if (!AppSettings::endpointAllowed(settings_.aiEndpoint)) {
+		appendTurn(tr("Error"), tr("The endpoint must be an https:// address (http:// only for localhost). "
+		                           "Change it in Settings."));
+		return;
+	}
 	input_->clear();
 	setInputEnabled(false);
 	backend_->ask(text, buildContext());
@@ -77,7 +84,7 @@ void AiChatPane::setInputEnabled(bool on) {
 
 void AiChatPane::appendTurn(const QString& who, const QString& text) {
 	transcript_->append(QStringLiteral("<b>") + who.toHtmlEscaped() + QStringLiteral(":</b> ") +
-		text.toHtmlEscaped().replace(QStringLiteral("\n"), QStringLiteral("<br>")));
+		visibleText(text, true).toHtmlEscaped().replace(QStringLiteral("\n"), QStringLiteral("<br>")));
 }
 
 QString AiChatPane::buildContext() const {

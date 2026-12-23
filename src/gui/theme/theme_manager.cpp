@@ -125,10 +125,16 @@ QTabBar::tab:selected { color: %textBright%; border-bottom-color: %accent%; }
 QTabBar::tab:hover:!selected { color: %textMuted%; }
 
 /* ---- item views ---- */
-QTableWidget, QTableView, QTreeWidget, QTreeView {
+/* No background or border on a plain QTableView (disassembly, memory): either one
+   hands its viewport to the stylesheet, which turns off Qt's scroll-by-blit, so every
+   wheel step repainted every visible row (Debug: 136 -> 19 ms a step). The palette's
+   Base is the same color, and both panes set NoFrame in code. */
+QTableWidget, QTreeWidget, QTreeView {
 	background: %bgBase%;
-	alternate-background-color: %bgBase%;
 	border: none;
+}
+QTableWidget, QTableView, QTreeWidget, QTreeView {
+	alternate-background-color: %bgBase%;
 	gridline-color: transparent;
 	selection-background-color: %accentBg%;
 	selection-color: %textBright%;
@@ -141,6 +147,8 @@ QHeaderView::section {
 	border: none; border-bottom: 1px solid %border%;
 	padding: 7px 10px; font-size: 10px; letter-spacing: 1.2px;
 }
+/* Visible column dividers so the resize grab points can be found. */
+QHeaderView::section:horizontal { border-right: 1px solid %textGhost%; }
 QTableCornerButton::section { background: %bgBase%; border: none; }
 
 /* ---- symbol sidebar ---- */
@@ -155,15 +163,15 @@ QLineEdit#symbolsFilter {
 	padding: 4px 8px; color: %text%; font-size: 11px;
 }
 QLineEdit#symbolsFilter:focus { border-color: %accent%; }
-QTreeWidget#symbolsTree {
+QTreeView#symbolsTree {
 	background: %bgSidebar%; border: none;
 	show-decoration-selected: 1;
 }
-QTreeWidget#symbolsTree::item { padding: 3px 6px; }
-QTreeWidget#symbolsTree::item:hover:!selected { background: %bgBase%; }
-QTreeWidget#symbolsTree::branch { background: transparent; }
-QTreeWidget#symbolsTree::branch:has-children:closed { image: url("%triRight%"); }
-QTreeWidget#symbolsTree::branch:has-children:open { image: url("%triDown%"); }
+QTreeView#symbolsTree::item { padding: 3px 6px; }
+QTreeView#symbolsTree::item:hover:!selected { background: %bgBase%; }
+QTreeView#symbolsTree::branch { background: transparent; }
+QTreeView#symbolsTree::branch:has-children:closed { image: url("%triRight%"); }
+QTreeView#symbolsTree::branch:has-children:open { image: url("%triDown%"); }
 
 /* ---- text / inputs ---- */
 QPlainTextEdit, QTextEdit { background: %bgBase%; border: 1px solid %border%; border-radius: 6px; color: %text%; selection-background-color: %accentBg%; selection-color: %textBright%; }

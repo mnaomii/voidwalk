@@ -52,6 +52,9 @@ public:
 	QVariant headerData(int section, Qt::Orientation orientation, int role) const override;
 	Qt::ItemFlags flags(const QModelIndex& index) const override;
 	bool setData(const QModelIndex& index, const QVariant& value, int role) override;
+	// No type-to-search: it runs data() on every row from the current one down, which
+	// on a big binary re-decodes millions of instructions on one key press.
+	QModelIndexList match(const QModelIndex&, int, const QVariant&, int, Qt::MatchFlags) const override { return {}; }
 
 signals:
 	void editsChanged();
@@ -79,6 +82,10 @@ private:
 // A banner explains the raw-bytes fallback when the arch decoder is unimplemented
 // (Session::decodedForReal()/decodeNote()). Painting goes through DisasmDelegate
 // for per-token syntax coloring.
+//
+// Ctrl+click on a direct call or jump goes to its target's row (branchFollowed()).
+// Every jump, that and navigateTo(), is recorded so goBack()/goForward() can walk
+// it like a browser's history.
 class DisassemblyPane : public QWidget {
 	Q_OBJECT
 public:
@@ -97,23 +104,64 @@ public:
 	std::vector<std::pair<std::size_t, std::string>> pendingEdits() const { return model_->pendingEdits(); }
 	bool hasPendingEdits() const { return model_->hasEdits(); }
 	void clearPendingEdits() { model_->clearEdits(); }
+	// Closes an open cell editor, keeping what was typed in it.
+	void commitEditor();
+
+	bool canGoBack() const { return !back_.empty(); }
+	bool canGoForward() const { return !forward_.empty(); }
 
 public slots:
 	void refresh();
-	// Scrolls to (and selects) the row at `vaddr`, or the closest row below it.
+	// Scrolls to (and selects) the row at `vaddr` or holding it. False, with nothing
+	// moved, when no decoded row does.
 	// Wired to SymbolsPane::navigateRequested and the toolbar's address field.
-	void navigateTo(uint64_t vaddr);
+	bool navigateTo(uint64_t vaddr);
+	// Back to where the view was before the last jump, selection and scroll both;
+	// goForward() undoes it. No-ops at either end of the history.
+	void goBack();
+	void goForward();
 
 signals:
 	void editsChanged();
+	// canGoBack() / canGoForward() may have changed.
+	void historyChanged();
+	// A Ctrl+click followed a direct branch to `target`; `call` says it was a call,
+	// so `target` starts a function. `found` is false when no decoded row starts
+	// there (a PLT stub, code the sweep skipped), and then the selection did not move.
+	void branchFollowed(uint64_t target, bool call, bool found);
+
+protected:
+	// Ctrl+click on the view's viewport, taken before the view sees it.
+	bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+	// One history entry: the selected row (-1 for none) and the scroll offset.
+	struct Location {
+		int row = -1;
+		int scroll = 0;
+	};
+
+	// Last row the view knows about whose vaddr <= `vaddr`; 0 when there is none.
+	std::size_t rowIndexFor(uint64_t vaddr) const;
+	void showRow(int row);   // select, centre, focus
+	void fitAddressColumn(); // to the highest code address of the loaded file
+	// Records `from` in the history, then showRow(row).
+	void jumpTo(int row, Location from);
+	Location here() const;
+	void restore(const Location& at);
+	void clearHistory();
+	// Follows `row` when it is a direct call or jump. False otherwise, for the view
+	// to handle.
+	bool followBranch(int row);
+
 	Session* session_ = nullptr;
 	QTableView* view_ = nullptr;
 	DisasmModel* model_ = nullptr;
 	QLabel* banner_ = nullptr;
 	DisasmDelegate* delegate_ = nullptr;
 	uint64_t lastGen_ = 0; // Session::decodeGeneration() at the last refresh()
+	bool swallowClick_ = false; // the press followed a branch: its drag/release are ours too
+	std::vector<Location> back_, forward_;   // newest last; reset with the rows
 };
 
 } // namespace gui

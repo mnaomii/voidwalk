@@ -1,20 +1,19 @@
 #pragma once
-#include <unordered_map>
-#include <string>
+#include <algorithm>
+#include <cstdint>
+#include <stop_token>
 #include <vector>
-#include <stdexcept>
 #include "disassembler/disassembler.hpp"
 
-// PE section-table readers. One per PE class (PE32 / PE32+); PE_Disassembler picks
-// between them on is64Bit(arch).
+// PE section-table reader, for PE32 and PE32+.
 //
 // Unlike ELF, sections are matched by their Characteristics flags, not by name -
 // PE section names are conventions (.text/.code/CODE) that a linker is free to
 // ignore, while the flags are what the loader itself acts on. Consequence: every
 // section of a kind is appended to that kind's list in `common`, in table order - a
-// binary with several code sections contributes several entries to `_text`.
+// binary with several code sections contributes several entries to `text`.
 //
-// Both also publish the optional header's ImageBase through `imageBase`, which is
+// It also publishes the optional header's ImageBase through `imageBase`, which is
 // what turns a section's RVA into the virtual address stored in its Header.
 //
 // Reads are bounds-checked by AddressSpace (std::length_error past end-of-file);
@@ -34,69 +33,43 @@ inline int classify(uint32_t characteristics) {
 	return NONE;
 }
 
-// PE32. `peHeaderOffset` is the file offset of the PE signature (from the DOS header at
-// 0x3C). Writes the optional header's 32-bit ImageBase to `imageBase`.
-inline void parseSections32(Sections& common, [[maybe_unused]] PE_Sections& extra, AddressSpace& data, uint32_t peHeaderOffset, uint64_t& imageBase) {
-
-	uint16_t sectionCount = data.read_u16(peHeaderOffset + 6);          // NumberOfSections
-	uint16_t optionalHeaderSize = data.read_u16(peHeaderOffset + 20);   // SizeOfOptionalHeader
-	uint64_t sectionTableOffset = peHeaderOffset + 24 + optionalHeaderSize;
-	imageBase = data.read_u32(peHeaderOffset + 52);
-
-
-
-	std::unordered_map<int, std::vector<Header>*> sectionLists = {   // key is int, NOT the name
-		{ CODE,   &common.text  },
-		{ DATA,   &common.data  },
-		{ RODATA, &common.readOnly },
-		{ BSS,    &common.bss   },
-	};
-
-	for (int i = 0; i < sectionCount; ++i) {
-		uint64_t entryOffset = sectionTableOffset + i * 40;
-		uint32_t characteristics = data.read_u32(entryOffset + 36);
-
-		auto it = sectionLists.find(classify(characteristics));   // <-- lookup by category
-		if (it != sectionLists.end())
-			it->second->push_back(Header(imageBase + data.read_u32(entryOffset + 12),   // vaddr
-			                             data.read_u32(entryOffset + 20),               // offset
-			                             data.read_u32(entryOffset + 16)));             // size
-	}
-
+// Bytes of a section's data in the file. SizeOfRawData (+16) is rounded up to
+// FileAlignment, so it counts the zero padding after the last instruction, swept as
+// hundreds of `ADD [RAX], AL` rows (B15). VirtualSize (+8) is the real length; some
+// linkers leave it 0, then the raw size is all there is.
+inline uint32_t sizeInFile(AddressSpace& data, uint64_t entryOffset) {
+	const uint32_t virtualSize = data.read_u32(entryOffset + 8);
+	const uint32_t rawSize = data.read_u32(entryOffset + 16);
+	return virtualSize ? std::min(virtualSize, rawSize) : rawSize;
 }
 
+// `peHeaderOffset` is the file offset of the PE signature (from the DOS header at 0x3C).
+// PE32 and PE32+ differ here only in ImageBase, written to `imageBase`. NumberOfSections is
+// cut to the entries the file can hold. Returns early once `stopToken` is asked to stop.
+inline void parseSections(Sections& common, AddressSpace& data, uint64_t peHeaderOffset, bool isPe32Plus, uint64_t& imageBase, std::stop_token stopToken = {}) {
 
-// PE32+. Same as parseSections32 but reads the 64-bit ImageBase, which sits at a
-// different optional-header offset.
-inline void parseSections64(Sections& common, [[maybe_unused]] PE_Sections& extra, AddressSpace& data, uint32_t peHeaderOffset, uint64_t& imageBase) {
+	uint64_t sectionCount = data.read_u16(peHeaderOffset + 6);                // NumberOfSections
+	const uint16_t optionalHeaderSize = data.read_u16(peHeaderOffset + 20);   // SizeOfOptionalHeader
+	const uint64_t sectionTableOffset = peHeaderOffset + 24 + optionalHeaderSize;
+	imageBase = isPe32Plus ? data.read_u64(peHeaderOffset + 48) : data.read_u32(peHeaderOffset + 52);
 
-	uint16_t sectionCount = data.read_u16(peHeaderOffset + 6);          // NumberOfSections
-	uint16_t optionalHeaderSize = data.read_u16(peHeaderOffset + 20);   // SizeOfOptionalHeader
-	uint64_t sectionTableOffset = peHeaderOffset + 24 + optionalHeaderSize; // size of raw data, not virtual
-	imageBase = data.read_u64(peHeaderOffset + 48);
+	const uint64_t tableRoom = data.size() - std::min<uint64_t>(sectionTableOffset, data.size());
+	sectionCount = std::min(sectionCount, tableRoom / 40);
 
-
-	std::unordered_map<int, std::vector<Header>*> sectionLists = {
-		{ CODE,   &common.text  },
-		{ DATA,   &common.data  },
-		{ RODATA, &common.readOnly },
-		{ BSS,    &common.bss   },
-	};
-
-	for (int i = 0; i < sectionCount; ++i) {
-		uint64_t entryOffset = sectionTableOffset + i * 40;
-		uint32_t characteristics = data.read_u32(entryOffset + 36);
-
-		auto it = sectionLists.find(classify(characteristics));
-		if (it != sectionLists.end())
-			it->second->push_back(Header(imageBase + data.read_u32(entryOffset + 12),   // vaddr
-			                             data.read_u32(entryOffset + 20),               // offset
-			                             data.read_u32(entryOffset + 16)));             // size
+	for (uint64_t i = 0; i < sectionCount && !stopToken.stop_requested(); ++i) {
+		const uint64_t entryOffset = sectionTableOffset + i * 40;
+		std::vector<Header>* list = nullptr;
+		switch (classify(data.read_u32(entryOffset + 36))) {
+			case CODE:   list = &common.text;     break;
+			case DATA:   list = &common.data;     break;
+			case RODATA: list = &common.readOnly; break;
+			case BSS:    list = &common.bss;      break;
+			default:     continue;
+		}
+		list->push_back(Header(imageBase + data.read_u32(entryOffset + 12),   // vaddr
+		                       data.read_u32(entryOffset + 20),               // offset
+		                       sizeInFile(data, entryOffset)));
 	}
 }
 
 } // namespace voidwalk::pe
-
-
-
-

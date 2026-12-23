@@ -5,7 +5,7 @@
 #include <QWidget>
 #include <cstdint>
 
-class QListView;
+class QTableView;
 class QLineEdit;
 class QComboBox;
 
@@ -17,14 +17,30 @@ class HexModel : public QAbstractListModel {
 public:
 	using QAbstractListModel::QAbstractListModel;
 
+	// Characters in one formatted row: "OFFSET  16 hex bytes  |ascii|" (8 + 2 + 48 + 3 + 16 + 1).
+	static constexpr int kRowChars = 78;
+
 	void setSession(Session* s) { session_ = s; }
 	void reload();   // re-reads the file size; call when the binary changes
 
+	// A view's height is an int of pixels, which a file past a couple of GB overflows
+	// (every row then stops painting). So the model is a window of at most this many
+	// rows; showFileRow() moves it.
+	void setMaxRows(int rows) { maxRows_ = rows; }
+	// Model row holding the file's 16-byte row `fileRow`, moving the window to it first.
+	int showFileRow(std::uint64_t fileRow);
+
 	int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : rows_; }
 	QVariant data(const QModelIndex& index, int role) const override;
+	// No type-to-search, which would format every row of the file (see DisasmModel).
+	QModelIndexList match(const QModelIndex&, int, const QVariant&, int, Qt::MatchFlags) const override { return {}; }
 
 private:
+	void setWindow(std::uint64_t first);
+
 	Session* session_ = nullptr;
+	std::uint64_t first_ = 0;   // the file row model row 0 shows
+	int maxRows_ = 1 << 24;
 	int rows_ = 0;
 };
 
@@ -43,7 +59,12 @@ public:
 	void setSession(Session* s) { session_ = s; model_->setSession(s); }
 
 	// Scrolls so the row holding `offset` is at the top, and selects it.
-	void gotoOffset(std::uint64_t offset);
+	// False, saying why through message(), when the offset is past the end of the file.
+	bool gotoOffset(std::uint64_t offset);
+
+signals:
+	// Something the status bar should say.
+	void message(const QString& text);
 
 public slots:
 	// Rebuilds the rows and the section dropdown when a new decode has started
@@ -56,7 +77,7 @@ private:
 
 	Session* session_ = nullptr;
 	HexModel* model_ = nullptr;
-	QListView* view_ = nullptr;
+	QTableView* view_ = nullptr;
 	QLineEdit* gotoBox_ = nullptr;
 	QComboBox* sectionBox_ = nullptr;
 	std::uint64_t lastGen_ = ~0ull;   // Session::decodeGeneration() the rows belong to

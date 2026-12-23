@@ -21,22 +21,28 @@ bool printable(uint8_t b) {
 	return b >= 0x20 && b <= 0x7e;
 }
 
+// `budget` is what is left to read over all sections, `strings` how many are listed.
 void collectStrings(const Snapshot& snapshot, const SectionInfo& sec,
-                    std::vector<SymbolInfo>* out) {
+                    uint64_t& budget, std::size_t& strings, SymbolList& out) {
 	if (sec.size == 0) return;
-	// Cap the scan so a 40 MB .data section can't stall a refresh.
-	constexpr uint64_t kMaxScan = 256 * 1024;
-	const uint64_t total = std::min<uint64_t>(sec.size, kMaxScan);
+	// Capped so a 40 MB .data section can't stall a refresh.
+	const uint64_t total = std::min({sec.size, voidwalk::Session::kMaxSectionScan, budget});
 	const std::vector<uint8_t> raw = snapshot.bytes(sec.offset, static_cast<size_t>(total));
+	budget -= raw.size();
+	// Short of the section because a cap said so, not because the file ends there.
+	if (raw.size() < sec.size && !snapshot.bytes(sec.offset + raw.size(), 1).empty()) out.stringsCut = true;
 
 	std::string run;
 	uint64_t runStart = 0;
 	const auto flush = [&] {
-		if (static_cast<int>(run.size()) >= kMinStringLen) {
+		if (static_cast<int>(run.size()) >= kMinStringLen && strings == voidwalk::Session::kMaxSymbols)
+			out.stringsCut = true;
+		else if (static_cast<int>(run.size()) >= kMinStringLen) {
+			++strings;
 			std::string shown = run;
 			if (static_cast<int>(shown.size()) > kMaxStringDisplay)
 				shown = shown.substr(0, kMaxStringDisplay) + "\u2026";
-			out->push_back({SymbolInfo::Kind::String, "\"" + shown + "\"",
+			out.symbols.push_back({SymbolInfo::Kind::String, "\"" + shown + "\"",
 			                sec.offset + runStart, hexAddr(sec.vaddr + runStart)});
 		}
 		run.clear();
@@ -64,8 +70,8 @@ std::string functionName(uint64_t addr, uint64_t entry) {
 	return addr == entry ? "entry" : "sub_" + hexAddr(addr, 6);
 }
 
-std::vector<SymbolInfo> collectSymbols(const Snapshot& snapshot, const std::stop_token& stop) {
-	std::vector<SymbolInfo> out;
+SymbolList collectSymbols(const Snapshot& snapshot) {
+	SymbolList out;
 	if (!snapshot.valid()) return out;
 
 	// --- functions: call targets + the entry point --------------------------
@@ -75,23 +81,25 @@ std::vector<SymbolInfo> collectSymbols(const Snapshot& snapshot, const std::stop
 		targets.insert(entry);
 	const size_t rows = snapshot.rowCount();
 	for (size_t i = 0; i < rows; ++i) {
-		// Polled in blocks rather than per row: stop_requested() is an atomic load,
-		// and against a parse this cheap it would otherwise be a visible share of
-		// the loop. 4096 rows is well under a frame either way.
-		if ((i & 0xfff) == 0 && stop.stop_requested()) return {};
-		if (snapshot.rowFlow(i) == Instruction::Flow::Call && snapshot.rowTarget(i) != 0)
+		if (snapshot.rowFlow(i) == Instruction::Flow::Call && snapshot.rowTarget(i) != 0) {
 			targets.insert(snapshot.rowTarget(i));
+			if (targets.size() > voidwalk::Session::kMaxSymbols) {   // keep the lowest addresses
+				targets.erase(std::prev(targets.end()));
+				out.functionsCut = true;
+			}
+		}
 	}
 	for (uint64_t addr : targets)
-		out.push_back({SymbolInfo::Kind::Function, functionName(addr, entry), addr, hexAddr(addr, 6)});
+		out.symbols.push_back({SymbolInfo::Kind::Function, functionName(addr, entry), addr, hexAddr(addr, 6)});
 
-	collectImports(snapshot, &out);
+	collectImports(snapshot, &out.symbols);
 
 	// --- strings: .rodata then .data ---------------------------------------
+	uint64_t budget = voidwalk::Session::kMaxScanBytes;
+	std::size_t strings = 0;
 	for (const SectionInfo& sec : snapshot.sections()) {
-		if (stop.stop_requested()) return {};
 		if (sec.name == ".rodata" || sec.name == ".data")
-			collectStrings(snapshot, sec, &out);
+			collectStrings(snapshot, sec, budget, strings, out);
 	}
 
 	return out;

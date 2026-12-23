@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 
 // File-type detection + disassembler factory, shared by main.cpp and the UI layers
@@ -26,7 +27,7 @@ inline void determine_filetype(AddressSpace& contents, bool& isElf, bool& isPe) 
 
         if (contents.size() >= 4 && contents.read_u8(0) == 0x7F && contents.read_u8(1) == 0x45 &&
             contents.read_u8(2) == 0x4C && contents.read_u8(3) == 0x46) isElf = true;
-        else if (contents.size() >= 2 && contents.read_u8(0) == 0x4D && contents.read_u8(1) == 0x5A) { // ms-dos compat line
+        else if (contents.size() >= 0x40 && contents.read_u8(0) == 0x4D && contents.read_u8(1) == 0x5A) { // ms-dos compat line
             uint32_t peHeaderOffset = contents.read_u32(0x3C); // PE header offset pointer
             if (peHeaderOffset <= contents.size() - 4 &&
                 contents.read_u32(peHeaderOffset) == 0x00004550) isPe = true;
@@ -44,9 +45,12 @@ inline void determine_filetype(AddressSpace& contents, bool& isElf, bool& isPe) 
 // The constructed Disassembler holds a reference to `data`, which must therefore
 // outlive it - the Session lifetime rule exists to enforce exactly this.
 //
+// `stopToken` cuts a long header parse short; the result is then incomplete and only
+// good for dropping.
+//
 // Throws std::runtime_error if the file is neither ELF nor PE, and whatever the
 // format reader throws for a header it cannot parse.
-inline std::string make_disassembler(AddressSpace& data, std::shared_ptr<Disassembler>* disassembler, std::vector<std::ostream*> outputs = {}) {
+inline std::string make_disassembler(AddressSpace& data, std::shared_ptr<Disassembler>* disassembler, std::vector<std::ostream*> outputs = {}, std::stop_token stopToken = {}) {
     bool isElf = false, isPe = false;
 
     determine_filetype(data, isElf, isPe);
@@ -55,13 +59,13 @@ inline std::string make_disassembler(AddressSpace& data, std::shared_ptr<Disasse
 
     if (isElf) {
 
-        *disassembler = std::make_shared<ELF_Disassembler>(data, outputs);
-        return  "\nELF Binary detected..\n";
+        *disassembler = std::make_shared<ELF_Disassembler>(data, outputs, stopToken);
+        return  "\nELF binary detected.\n";
     }
     if (isPe) {
 
-        *disassembler = std::make_shared<PE_Disassembler>(data, outputs);
-        return  "\nPE Binary detected..\n";
+        *disassembler = std::make_shared<PE_Disassembler>(data, outputs, stopToken);
+        return  "\nPE binary detected.\n";
     }
     throw std::runtime_error("Not an ELF or PE binary.");
 }

@@ -5,6 +5,7 @@
 #include <memory>
 #include <atomic>
 #include <stop_token>
+#include <utility>
 #include "address_space.hpp"
 #include "chunk_store.hpp"
 #include "disassembler/format/section.hpp"
@@ -53,11 +54,23 @@ protected:
 
     AddressSpace& contents;
 
-    virtual void setHeadersOffsets()=0;
+    virtual void setHeadersOffsets(std::stop_token stopToken)=0;
 
     // Records the architecture the subclass read from the container header and
     // builds the matching decoder. Leaves `decoder` null for Arch::Unknown.
     void setArch(Arch targetArch) { arch = targetArch; decoder = makeDecoder(targetArch); }
+
+    // File offset of instruction `index`: its vaddr, rebased by its own .text section.
+    uint64_t fileOffsetOf(size_t index) const;
+
+    // Drops the data and read-only sections past a file's worth of claimed bytes. Only
+    // overlapping sections get there: hundreds of headers over the same bytes, which every
+    // reader of the lists (string scans above all) would otherwise walk hundreds of times.
+    // Subclass constructors call it once the headers are parsed.
+    void dropRepeatedData();
+
+    // [start, end) file offsets of `text`'s bytes, clamped to the file: what the sweep reads.
+    std::pair<uint64_t, uint64_t> codeSpan(const Header& text) const;
 
     std::atomic<size_t> readyCount{0};
 
@@ -77,14 +90,34 @@ public:
     // Virtual address execution starts at (ELF e_entry, PE ImageBase + AddressOfEntryPoint).
     uint64_t entryPoint() const { return entryAddress; }
 
-    // Decodes the instruction at file offset `fileOffset` (runtime address `vaddr`)
-    // and appends it. Returns the offset of the next instruction; a value
-    // <= `fileOffset` means no forward progress. Throws std::runtime_error if the
+    // Decodes the instruction at file offset `fileOffset` (runtime address `vaddr`,
+    // inside .text section number `section`) and appends its Row and vaddr. Returns
+    // the offset of the next instruction; a value <= `fileOffset` means no forward
+    // progress, and nothing is appended. Throws std::runtime_error if the
     // architecture was not recognised.
-    uint64_t decodeLine(uint64_t fileOffset, uint64_t vaddr);
+    uint64_t decodeLine(uint64_t fileOffset, uint64_t vaddr, uint32_t section = 0);
+
+    // Instruction `index`'s rendered line ("<MNEMONIC> \t<operands>", see
+    // Instruction), re-decoded from the file on every call: no text is kept. Call
+    // it only for rows being shown. Index in [0, readyInstructions()).
+    std::string decodeLineString(size_t index) const;
+
+    // Instruction `index`'s bytes as lowercase hex read straight from the file,
+    // space-separated WITH a trailing space ("48 8b 05 12 34 00 00 "), as
+    // Instruction::getMachineCode() spells it. Index in [0, readyInstructions()).
+    std::string getMachineCode(size_t index) const;
 
     virtual ~Disassembler() = default;
 
+    // Sweeps every code section, publishing each row through readyInstructions().
+    // Re-runnable; returns early once `stopToken` is asked to stop. Rows decoded before
+    // a throw stay valid.
+    //
+    // An empty code section is no error: it just yields no rows.
+    //
+    // Throws std::runtime_error when there is no code section, when none of its bytes
+    // make a whole instruction, when the architecture has no decoder, or when
+    // the code sections claim more bytes than the file has; FileChanged as any read does.
     void decode(std::stop_token stopToken = {});
 
     void compact() {
@@ -94,6 +127,8 @@ public:
 
     const Registers_x86_64& getRegisters() const { return registers; }
     //const std::vector<uint64_t>& getVirtStack() const { return virtStack; }
+    // One Row and one vaddr per instruction, at the same index. No text: that comes
+    // from decodeLineString() / getMachineCode() on demand.
     // Both are chunked, not contiguous: the decode worker appends to them while the
     // UI reads them, and a reallocation under a live reader is the one thing that
     // cannot be allowed (see chunk_store.hpp). Index them only in [0, readyInstructions()).

@@ -41,6 +41,10 @@ public:
 //   V=XMM in ModRM.reg, W=XMM or memory in ModRM.rm, P=MMX in ModRM.reg, Q=MMX or memory in ModRM.rm
 //   H=VEX.vvvv register, L=vector register in imm8[7:4], VSIB=memory with a vector index (gathers)
 //   V/W/H/L are YMM under VEX.L unless sized dq; H sized y is a general register
+//   Cr/Dr/Tr=control / debug / test register in ModRM.reg (MOV CRn / DRn, the 386's MOV TRn)
+//   Bg=MPX bound register in ModRM.reg, Be=bound register or memory in ModRM.rm
+//   Kg/Ke/Kh=AVX-512 mask register in ModRM.reg / ModRM.rm (or memory) / VEX.vvvv
+//   I2=two imm8s printed apart (SSE4a EXTRQ / INSERTQ's length, index)
 enum class ADDRESSING : uint8_t {
 	None, E, G, I, J, O, S, M, A, Z, AL, eAX, DX, CL, One,
 	eCX, eDX, eBX, eSP, eBP, eSI, eDI,
@@ -49,11 +53,15 @@ enum class ADDRESSING : uint8_t {
 	DL, BL, AH, CH, DH, BH,
 	ST,
 	V, W, P, Q,
-	H, L, VSIB
+	H, L, VSIB,
+	Cr, Dr, Bg, Be, Kg, Ke, Kh, I2, Tr
 };
 // b=8 w=16 d=32 v=16/32/64 (operand size) z=16/32 (never 64) p=far a=bound;
 // bs=imm8 sign-extended to operand size (83/6B/6A); y=32/64 (never 16); dq=always XMM, even under VEX.L
-enum class SIZE : uint8_t { None, b, w, v, z, p, a, bs, d, y, dq };
+// q=64 t=80 (x87 m80, far m16:64) o=128 (CMPXCHG16B, INVEPT); wv=w in memory, v as a register
+// (MOV Sreg, SLDT, LAR: "Mw/Rv"); adr=the address size (MOVDIR64B's destination register)
+// Memory operands print a size (DWORD PTR) only from these; None and dq leave it unsaid.
+enum class SIZE : uint8_t { None, b, w, v, z, p, a, bs, d, y, dq, q, t, o, wv, adr };
 
 enum class REGISTER : uint16_t {
 	AX = 0x00,
@@ -154,14 +162,20 @@ enum class Prefix : uint16_t {
 
 	// SIMD details the decoder found; the renderer needs them to pick the name.
 	struct Simd {
-		uint8_t map = 0;        // which opcode table: 0 = one-byte, 1 = 0F, 2 = 0F 38, 3 = 0F 3A
+		uint8_t map = 0;        // which opcode table: 0 = one-byte, 1 = 0F, 2 = 0F 38, 3 = 0F 3A;
+		                        // EVEX adds 5 / 6 (FP16), XOP has 8 / 9 / 10 (its own maps)
 		uint8_t pp = 0;         // which prefix column: 0 = none, 1 = 66, 2 = F3, 3 = F2
 		bool mandatory = false; // the 66/F3/F2 was part of the opcode, not a normal prefix
-		uint8_t vex = 0;        // AVX: 0xC4 or 0xC5, AVX-512: 0x62, otherwise 0
+		uint8_t vex = 0;        // AVX: 0xC4 or 0xC5, AVX-512: 0x62, AMD XOP: 0x8F, otherwise 0
 		uint8_t vvvv = 0;       // AVX: number of the extra register
-		uint8_t L = 0;          // AVX: 0 = XMM, 1 = YMM
+		uint8_t L = 0;          // AVX: 0 = XMM, 1 = YMM (EVEX: 2 = ZMM)
 		uint8_t W = 0;          // AVX: 1 picks a row's text64 name (PD over PS, Q over D)
 	};
+
+	// A row that names no instruction: "(bad)" for an encoding the CPU rejects, "(unknown)"
+	// for one whose length is known but whose name the tables do not have. Either renders
+	// as the bare word, with no operands and no control flow.
+	static bool isUnnamed(std::string_view text) { return text.empty() || text == "(bad)" || text == "(unknown)"; }
 
 	// Register `regNumber` (0-15, REX bits already folded in) at `bits` wide. Without a REX
 	// prefix 8-bit regs 4-7 are AH/CH/DH/BH; with any REX they are SPL/BPL/SIL/DIL.
@@ -250,6 +264,15 @@ enum class Prefix : uint16_t {
 	// The real VEX row: the vexTable() row at simd.map / simd.pp with its group and
 	// ModRM / L / W special cases resolved; threeByteRow() for one the table does not name.
 	static OpcodeInfo vexResolvedInfo(uint8_t opcode, uint8_t modRM, const Simd& simd);
+	// AMD XOP (8F, maps 8-10), indexed (map - 8) * 256 + opcode. Map 8 rows carry an imm8,
+	// map 10 rows an imm32.
+	static const std::array<OpcodeInfo, 768>& xopTable();
+	// The real XOP row: groups, and the operand swap XOP.W makes; an "(unknown)" row of
+	// the map's shape for one the table does not name.
+	static OpcodeInfo xopResolvedInfo(uint8_t opcode, uint8_t modRM, const Simd& simd);
+	// EVEX (62): no names yet, only the shape - ModRM, plus an imm8 in map 3 and on the
+	// few map 1 opcodes that take one - so the length holds.
+	static const OpcodeInfo& evexRow(uint8_t map, uint8_t opcode);
 	static const std::array<OpcodeInfo, 256>& twoByteTable();
 	// The 0F rows behind a mandatory prefix, indexed (pp - 1) * 256 + opcode, pp being
 	// the Simd column (1 = 66, 2 = F3, 3 = F2). An empty `text` means the prefix selects
@@ -332,7 +355,8 @@ enum class Prefix : uint16_t {
 	// with an 0F pair - that array is 0x00-0xFF and 0x0Fxx runs off the end.
 	//
 	// Unpopulated slots are filled in at the end of this function with hasRMByte =
-	// true and the name "(bad)" - see the comment there. Deferred: groups 6/7/9.
+	// true and the name "(unknown)" - see the comment there. Groups 6 / 7 / 9 are
+	// named in code, in twoByteResolvedInfo().
 
 	// Stand-in rows for the three-byte maps (0F 38 xx / 0F 3A xx) where they are not
 	// named. No name, but the right shape: 0F 38 rows are ModRM-addressed with no
