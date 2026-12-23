@@ -98,7 +98,7 @@ SymbolList collectSymbols(const Snapshot& snapshot) {
 	uint64_t budget = voidwalk::Session::kMaxScanBytes;
 	std::size_t strings = 0;
 	for (const SectionInfo& sec : snapshot.sections()) {
-		if (sec.name == ".rodata" || sec.name == ".data")
+		if (sec.kind == SectionKind::ReadOnly || sec.kind == SectionKind::Data)
 			collectStrings(snapshot, sec, budget, strings, out);
 	}
 

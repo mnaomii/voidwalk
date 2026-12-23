@@ -309,7 +309,7 @@ void DisassemblyPane::fitAddressColumn() {
 	// 8 digits at least; a 64-bit image base makes them 9 and up.
 	uint64_t top = 0;
 	for (const SectionInfo& s : session_->sections())
-		if (s.name == ".text") top = std::max(top, s.vaddr + s.size);
+		if (s.kind == SectionKind::Text) top = std::max(top, s.vaddr + s.size);
 	const qsizetype digits = std::max<qsizetype>(8, QString::number(top, 16).size());
 	view_->setColumnWidth(ColAddress, QFontMetrics(monoFont()).horizontalAdvance(
 		QStringLiteral("0x") + QString(digits, QLatin1Char('0'))) + kCellPadding);
@@ -347,7 +347,7 @@ std::size_t DisassemblyPane::rowIndexFor(uint64_t vaddr) const {
 	std::size_t best = 0, start = 0;
 	uint64_t bestVaddr = 0;
 	for (const SectionInfo& s : session_->sections()) {
-		if (s.name != ".text" || start >= shown) continue;
+		if (s.kind != SectionKind::Text || start >= shown) continue;
 		const std::size_t end = split(start, shown, [&](std::size_t i) {
 			return at(i) >= s.vaddr && at(i) - s.vaddr < s.size;
 		});

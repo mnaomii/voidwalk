@@ -1,5 +1,6 @@
 #include "gui/panes/memory_pane.hpp"
 
+#include "gui/plain_text.hpp"
 #include "gui/theme/theme.hpp"
 
 #include <QComboBox>
@@ -11,6 +12,7 @@
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QTableView>
+#include <QTextDocument>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -149,9 +151,8 @@ void MemoryPane::populateSections() {
 	if (session_ && session_->loaded()) {
 		for (const SectionInfo& s : session_->sections()) {
 			// .bss has no bytes in the file: its offset points at something else.
-			if (s.name == ".bss") continue;
-			// The core's read-only bucket also holds PE's .pdata, .xdata and the like.
-			const QString name = s.name == ".rodata" ? tr("read-only") : QString::fromStdString(s.name);
+			if (s.kind == SectionKind::Bss) continue;
+			const QString name = s.name.empty() ? tr("(unnamed)") : visibleText(QString::fromStdString(s.name));
 			sectionBox_->addItem(QString("%1  (off 0x%2, %3 bytes)")
 				.arg(name)
 				.arg(s.offset, 0, 16)
@@ -159,7 +160,7 @@ void MemoryPane::populateSections() {
 			const int i = sectionBox_->count() - 1;
 			// The box elides when the dock is narrow; the tooltip keeps the full
 			// entry reachable.
-			sectionBox_->setItemData(i, sectionBox_->itemText(i), Qt::ToolTipRole);
+			sectionBox_->setItemData(i, Qt::convertFromPlainText(sectionBox_->itemText(i)), Qt::ToolTipRole);
 			sectionBox_->setItemData(i, static_cast<qulonglong>(s.offset), Qt::UserRole);
 		}
 	}

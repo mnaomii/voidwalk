@@ -13,17 +13,10 @@ namespace tui {
 using voidwalk::AddressSpace;
 using voidwalk::Disassembler;
 using voidwalk::Header;
+using voidwalk::SectionInfo;
+using voidwalk::SectionKind;
 using voidwalk::Instruction;
 using voidwalk::Registers_x86_64;
-using voidwalk::Sections;
-
-// Same shape as gui::SectionInfo, so the memory pane offers the same jump list.
-struct SectionInfo {
-	std::string name;
-	uint64_t offset = 0;
-	uint64_t vaddr = 0;
-	uint64_t size = 0;
-};
 
 // Same shape and spelling as gui::SymbolInfo (Imports stays empty until the
 // loader parses an import table - the sidebar hides an empty group).
@@ -73,7 +66,6 @@ public:
 	const std::string& banner() const { return banner_; }
 
 	const Registers_x86_64& registers() const;
-	std::vector<SectionInfo> sections() const;
 
 	// Functions + strings, collected once per decode after the worker finishes, at
 	// most kMaxSymbols of each. symbolsCut() says that some were left out.

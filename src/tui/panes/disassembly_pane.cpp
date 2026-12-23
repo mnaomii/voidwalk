@@ -23,7 +23,7 @@ void DisassemblyPane::sync() {
 
 	uint64_t highest = 0;
 	for (const SectionInfo& sec : s_.sections())
-		if (sec.name == ".text" && sec.size > 0) highest = std::max(highest, sec.vaddr + (sec.size - 1));
+		if (sec.kind == SectionKind::Text && sec.size > 0) highest = std::max(highest, sec.vaddr + (sec.size - 1));
 	addrDigits_ = 8;
 	for (uint64_t rest = highest >> 32; rest != 0; rest >>= 4) ++addrDigits_;
 }

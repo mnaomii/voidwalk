@@ -11,6 +11,24 @@
 
 namespace voidwalk {
 
+// What a section holds, whatever the file calls it: the four lists of Sections.
+enum class SectionKind { Text, Data, ReadOnly, Bss };
+
+// One section as the frontends need it. `name` is the file's own, so it is raw untrusted
+// bytes: show it only through cli::termSafe or gui::visibleText. A Bss section has no
+// bytes in the file, so `offset` is not somewhere to jump to.
+struct SectionInfo {
+	std::string name;
+	SectionKind kind = SectionKind::Text;
+	uint64_t offset = 0;
+	uint64_t vaddr = 0;
+	uint64_t size = 0;
+};
+
+// The sections the parser kept, grouped by kind (several of a kind are each listed),
+// without the ones it never filled in.
+std::vector<SectionInfo> sectionsOf(const Disassembler& disassembler);
+
 // Cross-thread decode state, held behind a shared_ptr so the worker can reference
 // it independently of the Session.
 //
@@ -118,6 +136,9 @@ public:
 
 	// Size of the loaded file in bytes; 0 when nothing is loaded.
 	size_t binarySize() const;
+
+	// sectionsOf() the loaded binary; empty when nothing is loaded.
+	std::vector<SectionInfo> sections() const;
 
 	// File offset of .text; 0 when nothing is loaded or it was not found.
 	uint64_t textOffset() const;

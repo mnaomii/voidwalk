@@ -1,4 +1,5 @@
 #include "tui/panes/panes.hpp"
+#include "cli/term_safe.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -11,7 +12,7 @@ namespace {
 
 std::string sectionEntry(const SectionInfo& s) {
 	char buf[96];
-	std::snprintf(buf, sizeof(buf), "%s  (off 0x%llx, %llu bytes)", s.name.c_str(),
+	std::snprintf(buf, sizeof(buf), "%s  (off 0x%llx, %llu bytes)", cli::termSafe(s.name).c_str(),
 	              static_cast<unsigned long long>(s.offset), static_cast<unsigned long long>(s.size));
 	return buf;
 }
@@ -23,6 +24,8 @@ void MemoryPane::sync() {
 	if (gen == gen_) return;
 	gen_ = gen;
 	sections_ = s_.sections();
+	// BSS has no bytes in the file: nothing to jump to.
+	std::erase_if(sections_, [](const SectionInfo& s) { return s.kind == SectionKind::Bss; });
 	chosen_ = -1;
 	picking_ = editing_ = false;
 	at_ = Rows;

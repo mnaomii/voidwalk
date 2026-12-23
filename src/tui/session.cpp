@@ -212,7 +212,7 @@ size_t Session::rowIndexFor(uint64_t vaddr) const {
 	size_t best = 0, start = 0;
 	uint64_t bestVaddr = 0;
 	for (const SectionInfo& s : sections()) {
-		if (s.name != ".text" || start >= shown) continue;
+		if (s.kind != SectionKind::Text || start >= shown) continue;
 		const size_t end = split(start, shown, [&](size_t i) {
 			return at(i) >= s.vaddr && at(i) - s.vaddr < s.size;
 		});
@@ -233,23 +233,6 @@ bool Session::findRow(uint64_t vaddr, size_t& row) const {
 
 const Registers_x86_64& Session::registers() const {
 	return loaded() ? disassembler_->getRegisters() : kZeroRegisters;
-}
-
-std::vector<SectionInfo> Session::sections() const {
-	std::vector<SectionInfo> out;
-	if (!loaded()) return out;
-	const Sections& s = disassembler_->getSections();
-	auto add = [&out](const char* name, const std::vector<Header>& list) {
-		for (const Header& h : list) {
-			if (h.getOffset() == 0 && h.getSize() == 0) continue;
-			out.push_back({name, h.getOffset(), h.getVaddr(), h.getSize()});
-		}
-	};
-	add(".text", s.text);
-	add(".data", s.data);
-	add(".rodata", s.readOnly);
-	add(".bss", s.bss);
-	return out;
 }
 
 // Mirrors gui::collectSymbols(): call targets + entry, then printable runs in
@@ -275,7 +258,7 @@ void Session::collectSymbols() {
 	uint64_t budget = kMaxScanBytes;
 	size_t strings = 0;
 	for (const SectionInfo& sec : sections()) {
-		if ((sec.name != ".rodata" && sec.name != ".data") || sec.size == 0) continue;
+		if ((sec.kind != SectionKind::ReadOnly && sec.kind != SectionKind::Data) || sec.size == 0) continue;
 		const auto raw = bytes(sec.offset, static_cast<size_t>(std::min({sec.size, kMaxSectionScan, budget})));
 		budget -= raw.size();
 		if (raw.size() < sec.size && sec.offset + raw.size() < binarySize()) symbolsCut_ = true;

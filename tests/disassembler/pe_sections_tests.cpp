@@ -7,6 +7,7 @@
 #include "tests/framework/base.hpp"
 #include "tests/framework/fixtures.hpp"
 #include "disassembler/format/pe/pe_disassembler.hpp"
+#include "analysis_session.hpp"
 
 class PE_Sections_Tests : public Tests {
 
@@ -33,6 +34,17 @@ class PE_Sections_Tests : public Tests {
         check(".data (DATA)",   s.data,  fx.data,   label);
         check(".rdata (RODATA)",s.readOnly, fx.rodata, label);
         check(".bss (BSS)",     s.bss,   fx.bss,    label);
+    }
+
+    // The list the frontends show: the file's own names, with the kind beside them (B28).
+    void testSectionNames() {
+        fixtures::TempBinary tmp(fixtures::buildPE(true).bytes);
+        AddressSpace as(tmp.path());
+        PE_Disassembler d(as, {});
+        std::string names;
+        for (const voidwalk::SectionInfo& s : voidwalk::sectionsOf(d))
+            names += s.name + ':' + std::to_string(static_cast<int>(s.kind)) + ' ';
+        expect_eq(names, ".text:0 .data:1 .rdata:2 .bss:3 ", "real names, roles as kinds");
     }
 
     // .text is 0x200 raw bytes. A VirtualSize under that marks the rest as FileAlignment
@@ -100,6 +112,7 @@ class PE_Sections_Tests : public Tests {
 
     void runAll() {
         running("testHeaders");     testHeaders();
+        running("testSectionNames"); testSectionNames();
         running("testPE32_x86");    checkPe(false, "x86",    "PE32 x86");
         running("testPE64_x86_64"); checkPe(true,  "x86_64", "PE32+ x86_64");
         running("testPadding");     checkPadding(false, "PE32"); checkPadding(true, "PE32+");

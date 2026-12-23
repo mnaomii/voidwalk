@@ -61,30 +61,10 @@ std::string formatDisasmText(const std::string& raw) {
 const Registers_x86_64 kZeroRegisters{};
 const std::vector<uint64_t> kEmptyStack{};
 
-// The two reads Session and Snapshot both do, factored out so the UI-thread and
-// the worker-thread paths can never drift apart. Both are pure reads of core
+// The read Session and Snapshot both do, factored out so the UI-thread and
+// the worker-thread paths can never drift apart. A pure read of core
 // state that a running decode does not mutate (the section table is filled
 // before decode() starts; the mapping is fixed for the file's lifetime).
-std::vector<SectionInfo> sectionsOf(const Disassembler& d) {
-	std::vector<SectionInfo> out;
-	const Sections& s = d.getSections();
-	// One entry per section of each kind: a binary may have several (e.g. more than
-	// one .text), and each is its own jump target.
-	auto add = [&out](const char* name, const std::vector<Header>& list) {
-		for (const Header& h : list) {
-			// Drop sections the parser never filled in (offset and size both zero) so
-			// the pane doesn't list a jump target that goes nowhere.
-			if (h.getOffset() == 0 && h.getSize() == 0) continue;
-			out.push_back({name, h.getOffset(), h.getVaddr(), h.getSize()});
-		}
-	};
-	add(".text", s.text);
-	add(".data", s.data);
-	add(".rodata", s.readOnly);
-	add(".bss", s.bss);
-	return out;
-}
-
 std::vector<uint8_t> bytesOf(AddressSpace& space, uint64_t offset, size_t count) {
 	std::vector<uint8_t> out;
 	size_t max = space.size();
@@ -131,7 +111,7 @@ uint64_t Snapshot::entryPoint() const {
 
 std::vector<SectionInfo> Snapshot::sections() const {
 	if (!disassembler_) return {};
-	return sectionsOf(*disassembler_);
+	return voidwalk::sectionsOf(*disassembler_);
 }
 
 std::vector<uint8_t> Snapshot::bytes(uint64_t offset, size_t count) const {
@@ -187,11 +167,6 @@ const Registers_x86_64& Session::registers() const {
 // so this is always empty - which is all it ever held, since nothing executes yet.
 const std::vector<uint64_t>& Session::stack() const {
 	return kEmptyStack;
-}
-
-std::vector<SectionInfo> Session::sections() const {
-	if (!loaded()) return {};
-	return sectionsOf(*disassembler_);
 }
 
 Snapshot Session::snapshot() const {

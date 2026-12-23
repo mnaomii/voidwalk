@@ -88,7 +88,8 @@ inline void parseSections(Sections& common, AddressSpace& data, uint64_t peHeade
 		}
 		list->push_back(Header(imageBase + data.read_u32(entryOffset + 12),   // vaddr
 		                       data.read_u32(entryOffset + 20),               // offset
-		                       sizeInFile(data, entryOffset)));
+		                       sizeInFile(data, entryOffset),
+		                       sectionName(data, entryOffset)));
 	});
 }
 

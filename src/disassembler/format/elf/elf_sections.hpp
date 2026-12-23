@@ -92,7 +92,7 @@ inline void parseSections(Sections& common, ELF_Sections& extra, AddressSpace& d
 	forEachSection(data, is64, stopToken, [&](uint64_t, const Entry& entry, auto&& readName) {
 		const std::string name = readName(kLongestName + 1);   // one more, so a longer name matches none
 
-		const Header header(entry.vaddr, entry.offset, entry.size);
+		const Header header(entry.vaddr, entry.offset, entry.size, name);
 		if (name == ".bss") common.bss.push_back(header);
 		else if (entry.type == kNoBits) return;   // .text of a split-off debug file: its "bytes" are other sections'
 		else if (name == ".text") common.text.push_back(header);

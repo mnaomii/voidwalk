@@ -4,6 +4,26 @@
 
 namespace voidwalk {
 
+std::vector<SectionInfo> sectionsOf(const Disassembler& disassembler) {
+	std::vector<SectionInfo> out;
+	const Sections& s = disassembler.getSections();
+	auto add = [&out](SectionKind kind, const std::vector<Header>& list) {
+		for (const Header& h : list) {
+			if (h.getOffset() == 0 && h.getSize() == 0) continue;
+			out.push_back({ h.getName(), kind, h.getOffset(), h.getVaddr(), h.getSize() });
+		}
+	};
+	add(SectionKind::Text, s.text);
+	add(SectionKind::Data, s.data);
+	add(SectionKind::ReadOnly, s.readOnly);
+	add(SectionKind::Bss, s.bss);
+	return out;
+}
+
+std::vector<SectionInfo> Session::sections() const {
+	return loaded() ? sectionsOf(*disassembler_) : std::vector<SectionInfo>{};
+}
+
 // Loads a binary and starts decoding it. Keeps the previous binary on failure.
 bool Session::open(const std::string& path) {
 	beginOpen(path);

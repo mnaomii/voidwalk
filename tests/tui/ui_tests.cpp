@@ -11,6 +11,7 @@
 #include "ftxui/dom/elements.hpp"
 #include "ftxui/screen/screen.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -66,6 +67,7 @@ struct UiTests : Tests {
 		welcome();
 		openDialog();
 		jumps();
+		sectionList();
 		hostileNames();
 		changedFile();
 		completion();
@@ -162,6 +164,29 @@ struct UiTests : Tests {
 			v.send(Event::Escape);
 		}
 		expect(has(v.draw(), "past the end of the file"), "a memory offset past EOF says so");
+	}
+
+	// The memory pane's jump list: the file's own names made safe to print, and no BSS.
+	void sectionList() {
+		running("sectionList");
+		auto bytes = fixtures::buildPE(true).bytes;
+		bytes.resize(0x1000, 0x90);
+		const std::string original = ".rdata";
+		const auto at = std::search(bytes.begin(), bytes.end(), original.begin(), original.end());
+		if (!expect(at != bytes.end(), "fixture holds the name to replace")) return;
+		const std::string hostile = ".r\x1b[2J";
+		std::copy(hostile.begin(), hostile.end(), at);
+		const fixtures::TempBinary file(bytes);
+		View v(file.path(), 120, 30);
+		std::string screen;
+		for (int i = 0; i < 12 && !has(screen, ".data  (off"); ++i) {
+			v.send(Event::Tab);
+			screen = v.type("s");
+			if (!has(screen, ".data  (off")) v.send(Event::Escape);
+		}
+		expect(has(screen, ".data  (off 0x600"), "the section list opens");
+		expect(has(screen, ".r\\x1b[2J  (off 0x900"), "a name is the file's own, escaped");
+		expect(!has(screen, ".bss"), "BSS is not a place in the file");
 	}
 
 	void hostileNames() {
