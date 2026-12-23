@@ -11,6 +11,7 @@
 #include <vector>
 #include <string>
 #include <fstream>
+#include <random>
 #include <atomic>
 #include <filesystem>
 #include <stdexcept>
@@ -53,8 +54,9 @@ public:
     explicit TempBinary(const std::vector<uint8_t>& content, const std::u8string& tag = u8"") {
         static std::atomic<unsigned> counter{0};
         const unsigned id = counter.fetch_add(1);
+        static const unsigned run = std::random_device{}();   // two suites at once must not share names
         p_ = std::filesystem::temp_directory_path() /
-             std::filesystem::path(std::u8string(u8"voidwalk_test_") + tag).concat(std::to_string(id) + ".bin");
+             std::filesystem::path(std::u8string(u8"voidwalk_test_") + tag).concat(std::to_string(run) + "_" + std::to_string(id) + ".bin");
         std::ofstream out(p_, std::ios::binary | std::ios::trunc);
         if (!out) throw std::runtime_error("TempBinary: cannot open temp file for writing");
         out.write(reinterpret_cast<const char*>(content.data()),
