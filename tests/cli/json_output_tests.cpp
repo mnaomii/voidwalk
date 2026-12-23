@@ -142,7 +142,8 @@ class Json_Output_Tests : public Tests {
         voidwalk::AddressSpace space(tmp.path());
         size_t total = 0;
         for (const auto& section : voidwalk::listSections(space, true, true)) total += section.name.size();
-        expect(total <= file.size(), "names are bounded by the file size");
+        expect(total > 0, "names are read");
+        expect(total <= file.size(), "and bounded by the file size");
     }
 
     // What --print refuses, --json refuses too, with nothing written.

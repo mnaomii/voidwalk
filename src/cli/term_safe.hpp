@@ -8,7 +8,9 @@
 namespace cli {
 
 // Every C0 control, DEL, C1 control and byte that is not part of well-formed UTF-8
-// becomes a visible "\xNN". Newlines and tabs too: the result is one line.
+// becomes a visible "\xNN". Newlines and tabs too: the result is one line. So do the
+// bidi controls and U+2028/2029, the set gui::visibleText escapes: they would reorder
+// or break the line around a name.
 inline std::string termSafe(std::string_view text) {
 	static constexpr char kHex[] = "0123456789abcdef";
 	std::string out;
@@ -26,6 +28,13 @@ inline std::string termSafe(std::string_view text) {
 			const unsigned low = k != 1 ? 0x80 : lead == 0xC2 ? 0xA0 : lead == 0xE0 ? 0xA0 : lead == 0xF0 ? 0x90 : 0x80;
 			const unsigned high = k != 1 ? 0xBF : lead == 0xED ? 0x9F : lead == 0xF4 ? 0x8F : 0xBF;
 			ok = byte >= low && byte <= high;
+		}
+		if (ok) {
+			const std::string_view c = text.substr(i, length);
+			ok = c != "\xD8\x9C"                                                        // U+061C
+				&& !(length == 3 && c >= "\xE2\x80\x8E" && c <= "\xE2\x80\x8F")       // U+200E, 200F
+				&& !(length == 3 && c >= "\xE2\x80\xA8" && c <= "\xE2\x80\xAE")       // U+2028..202E
+				&& !(length == 3 && c >= "\xE2\x81\xA6" && c <= "\xE2\x81\xA9");      // U+2066..2069
 		}
 		if (ok) {
 			out += text.substr(i, length);

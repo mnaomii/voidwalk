@@ -65,6 +65,8 @@ struct CliTests : Tests {
 		expect_eq(termSafe("a\r\n\tb"), "a\\x0d\\x0a\\x09b", "so are line breaks and tabs");
 		expect_eq(termSafe("\xC2\x9b""31m"), "\\xc2\\x9b31m", "the C1 CSI, as UTF-8");
 		expect_eq(termSafe("\x9b"), "\\x9b", "the C1 CSI, as a bare byte");
+		expect_eq(termSafe("a\xE2\x80\xAE""b"), "a\\xe2\\x80\\xaeb", "a right-to-left override is spelled out");
+		expect_eq(termSafe("\xD7\xA9 \xD8\xB9 \xC3\xA9 \xE2\x80\x93"), "\xD7\xA9 \xD8\xB9 \xC3\xA9 \xE2\x80\x93", "Hebrew, Arabic, accents and dashes stay");
 		expect_eq(termSafe("\xC0\xAF \xE0\x80\xAF \xED\xA0\x80 \xF4\x90\x80\x80"),
 		          "\\xc0\\xaf \\xe0\\x80\\xaf \\xed\\xa0\\x80 \\xf4\\x90\\x80\\x80", "overlong, surrogate and out-of-range forms");
 		expect_eq(termSafe("\xE2\x86"), "\\xe2\\x86", "a sequence cut off by the end");
