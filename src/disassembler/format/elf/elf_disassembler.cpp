@@ -37,17 +37,17 @@ ELF_Disassembler::ELF_Disassembler(AddressSpace& data, const std::vector<std::os
 	// is x86-64 code in 32-bit headers. A class that is neither (kernels ignore that one
 	// too) leaves the machine's usual layout.
 	const uint8_t elfClass = this->contents.read_u8(4);
-	this->is64BitLayout = elfClass == 2 || (elfClass != 1 && voidwalk::is64Bit(this->arch));
-	if (this->is64BitLayout && this->contents.size() < 64)
+	this->layout64 = elfClass == 2 || (elfClass != 1 && voidwalk::is64Bit(this->arch));
+	if (this->layout64 && this->contents.size() < 64)
 		throw std::runtime_error("Truncated ELF header.");
 
 	this->setHeadersOffsets(stopToken);
 	this->dropRepeatedData();
-	this->entryAddress = this->is64BitLayout ? this->contents.read_u64(0x18) : this->contents.read_u32(0x18);
+	this->entryAddress = this->layout64 ? this->contents.read_u64(0x18) : this->contents.read_u32(0x18);
 }
 
 void ELF_Disassembler::setHeadersOffsets(std::stop_token stopToken) {
-	elf::parseSections(this->commonSections, this->extraSections, this->contents, this->is64BitLayout, stopToken);
+	elf::parseSections(this->commonSections, this->extraSections, this->contents, this->layout64, stopToken);
 }
 
 } // namespace voidwalk

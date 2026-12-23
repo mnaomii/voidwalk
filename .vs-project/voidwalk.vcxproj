@@ -82,7 +82,7 @@
       <SDLCheck>true</SDLCheck>
       <!-- Both frontends compiled in; _CONSOLE + the Console subsystem below keep
            the TUI/test output visible (gui_main.cpp FreeConsole()s in gui mode). -->
-      <PreprocessorDefinitions>_DEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;VOIDWALK_WITH_TUI;VOIDWALK_WITH_GUI;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_DEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;VOIDWALK_VERSION="0.1.0";VOIDWALK_WITH_TUI;VOIDWALK_WITH_GUI;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <AdditionalIncludeDirectories>$(ProjectDir)..\src;$(ProjectDir)..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
@@ -102,7 +102,7 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>NDEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;VOIDWALK_WITH_TUI;VOIDWALK_WITH_GUI;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NDEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;VOIDWALK_VERSION="0.1.0";VOIDWALK_WITH_TUI;VOIDWALK_WITH_GUI;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <AdditionalIncludeDirectories>$(ProjectDir)..\src;$(ProjectDir)..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
@@ -161,6 +161,7 @@
     <ClInclude Include="..\src\chunk_store.hpp" />
     <ClInclude Include="..\src\cli\console.hpp" />
     <ClInclude Include="..\src\cli\hex_reader.hpp" />
+    <ClInclude Include="..\src\cli\json_output.hpp" />
     <ClInclude Include="..\src\cli\print_to_console.hpp" />
     <ClInclude Include="..\src\disassembler\disassembler.hpp" />
     <ClInclude Include="..\src\disassembler\format\detect.hpp" />
@@ -169,6 +170,7 @@
     <ClInclude Include="..\src\disassembler\format\pe\pe_disassembler.hpp" />
     <ClInclude Include="..\src\disassembler\format\pe\pe_sections.hpp" />
     <ClInclude Include="..\src\disassembler\format\section.hpp" />
+    <ClInclude Include="..\src\disassembler\format\section_list.hpp" />
     <ClInclude Include="..\src\gui\dialogs\settings.hpp" />
     <ClInclude Include="..\src\gui\gui_main.hpp" />
     <ClInclude Include="..\src\gui\plain_text.hpp" />

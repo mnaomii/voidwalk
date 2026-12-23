@@ -39,6 +39,9 @@ protected:
 
     uint64_t imageBase{};
     uint64_t entryAddress{};   // entry point vaddr, set by the subclass from its header
+    // The headers are the 64-bit ones: ELF EI_CLASS, PE Magic. Not is64Bit(arch): x32 is
+    // x86-64 in 32-bit headers. Set by the subclass.
+    bool layout64 = false;
 
     InstructionStore decodedInstructions;
     ChunkStore<uint64_t> instructionAddresses;
@@ -86,6 +89,8 @@ public:
 
     // Returns the architecture this binary targets.
     Arch architecture() const { return arch; }
+
+    bool is64BitLayout() const { return layout64; }
 
     // Virtual address execution starts at (ELF e_entry, PE ImageBase + AddressOfEntryPoint).
     uint64_t entryPoint() const { return entryAddress; }

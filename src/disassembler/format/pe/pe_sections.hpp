@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <stop_token>
+#include <string>
 #include <vector>
 #include "disassembler/disassembler.hpp"
 
@@ -40,36 +41,55 @@ inline int classify(uint32_t characteristics) {
 inline uint32_t sizeInFile(AddressSpace& data, uint64_t entryOffset) {
 	const uint32_t virtualSize = data.read_u32(entryOffset + 8);
 	const uint32_t rawSize = data.read_u32(entryOffset + 16);
-	return virtualSize ? std::min(virtualSize, rawSize) : rawSize;
+	return virtualSize ? (std::min)(virtualSize, rawSize) : rawSize;
 }
 
-// `peHeaderOffset` is the file offset of the PE signature (from the DOS header at 0x3C).
-// PE32 and PE32+ differ here only in ImageBase, written to `imageBase`. NumberOfSections is
-// cut to the entries the file can hold. Returns early once `stopToken` is asked to stop.
-inline void parseSections(Sections& common, AddressSpace& data, uint64_t peHeaderOffset, bool isPe32Plus, uint64_t& imageBase, std::stop_token stopToken = {}) {
+// The 8-byte name field, up to its first NUL.
+inline std::string sectionName(AddressSpace& data, uint64_t entryOffset) {
+	std::string name;
+	for (uint64_t at = entryOffset; at < entryOffset + 8; ++at) {
+		const char c = static_cast<char>(data.read_u8(at));
+		if (c == '\0') break;
+		name += c;
+	}
+	return name;
+}
 
+// Calls visit(entryOffset) for every 40-byte header of the section table. `peHeaderOffset`
+// is the file offset of the PE signature. NumberOfSections is cut to the entries the file
+// can hold. Returns early once `stopToken` is asked to stop.
+template <class Visit>
+void forEachSection(AddressSpace& data, uint64_t peHeaderOffset, std::stop_token stopToken, Visit&& visit) {
 	uint64_t sectionCount = data.read_u16(peHeaderOffset + 6);                // NumberOfSections
 	const uint16_t optionalHeaderSize = data.read_u16(peHeaderOffset + 20);   // SizeOfOptionalHeader
 	const uint64_t sectionTableOffset = peHeaderOffset + 24 + optionalHeaderSize;
+
+	const uint64_t tableRoom = data.size() - (std::min<uint64_t>)(sectionTableOffset, data.size());
+	sectionCount = (std::min)(sectionCount, tableRoom / 40);
+
+	for (uint64_t i = 0; i < sectionCount && !stopToken.stop_requested(); ++i)
+		visit(sectionTableOffset + i * 40);
+}
+
+// `peHeaderOffset` is the file offset of the PE signature (from the DOS header at 0x3C).
+// PE32 and PE32+ differ here only in ImageBase, written to `imageBase`. Returns early once
+// `stopToken` is asked to stop.
+inline void parseSections(Sections& common, AddressSpace& data, uint64_t peHeaderOffset, bool isPe32Plus, uint64_t& imageBase, std::stop_token stopToken = {}) {
 	imageBase = isPe32Plus ? data.read_u64(peHeaderOffset + 48) : data.read_u32(peHeaderOffset + 52);
 
-	const uint64_t tableRoom = data.size() - std::min<uint64_t>(sectionTableOffset, data.size());
-	sectionCount = std::min(sectionCount, tableRoom / 40);
-
-	for (uint64_t i = 0; i < sectionCount && !stopToken.stop_requested(); ++i) {
-		const uint64_t entryOffset = sectionTableOffset + i * 40;
+	forEachSection(data, peHeaderOffset, stopToken, [&](uint64_t entryOffset) {
 		std::vector<Header>* list = nullptr;
 		switch (classify(data.read_u32(entryOffset + 36))) {
 			case CODE:   list = &common.text;     break;
 			case DATA:   list = &common.data;     break;
 			case RODATA: list = &common.readOnly; break;
 			case BSS:    list = &common.bss;      break;
-			default:     continue;
+			default:     return;
 		}
 		list->push_back(Header(imageBase + data.read_u32(entryOffset + 12),   // vaddr
 		                       data.read_u32(entryOffset + 20),               // offset
 		                       sizeInFile(data, entryOffset)));
-	}
+	});
 }
 
 } // namespace voidwalk::pe

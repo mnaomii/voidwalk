@@ -38,10 +38,6 @@ private:
     // Fills commonSections and extraSections from the ELF section header table.
     void setHeadersOffsets(std::stop_token stopToken) override;
 
-    // Header layout, from EI_CLASS. Not is64Bit(arch): x32 is x86-64 in 32-bit headers.
-    bool is64BitLayout = false;
-
-
 public:
     // Reads e_machine from `data`, selects the decoder, and parses the section
     // table. `outputs` receives each decoded line as the sweep emits it; `stopToken`

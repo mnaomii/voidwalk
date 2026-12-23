@@ -189,6 +189,9 @@
     <ClInclude Include="..\src\cli\console.hpp">
       <Filter>Console-utils</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\cli\json_output.hpp">
+      <Filter>Console-utils</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\cli\hex_reader.hpp">
       <Filter>Console-utils</Filter>
     </ClInclude>
@@ -208,6 +211,9 @@
       <Filter>Core</Filter>
     </ClInclude>
     <ClInclude Include="..\src\disassembler\format\pe\pe_disassembler.hpp">
+      <Filter>Core</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\disassembler\format\section_list.hpp">
       <Filter>Core</Filter>
     </ClInclude>
     <ClInclude Include="..\src\disassembler\format\pe\pe_sections.hpp">

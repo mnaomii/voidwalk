@@ -22,6 +22,28 @@ using voidwalk::Disassembler;
 using voidwalk::make_disassembler;
 
 
+// Throws std::runtime_error unless a sweep would list at least one instruction, so a
+// caller can refuse the file before it opens or writes anything.
+inline void requireListing(Disassembler& disasm, const std::string& input) {
+	const voidwalk::Arch arch = disasm.architecture();
+	if (arch != voidwalk::Arch::X86 && arch != voidwalk::Arch::X86_64)
+		throw std::runtime_error(input + ": there is no " + disasm.getArchitecture() + " decoder yet");
+	// Ask the decoder for one instruction: decode() would only find out later. It clears
+	// the row this leaves behind.
+	const auto& text = disasm.getSections().text;
+	if (text.empty()) throw std::runtime_error(input + ": no code section found");
+	const uint64_t fileSize = disasm.getAddressSpace().size();
+	bool decodes = false, anyBytes = false;
+	for (uint32_t i = 0; i < text.size() && !decodes; ++i) {
+		if (text[i].getSize() == 0 || text[i].getOffset() >= fileSize) continue;
+		anyBytes = true;
+		decodes = disasm.decodeLine(text[i].getOffset(), text[i].getVaddr(), i) > text[i].getOffset();
+	}
+	if (!anyBytes) throw std::runtime_error(input + ": the code section is empty");
+	if (!decodes) throw std::runtime_error(input + ": the code section holds no complete instruction");
+}
+
+
 // Disassembles `input` and writes the listing to `console` plus every path in
 // `outputs`, each opened truncating.
 //
@@ -46,21 +68,7 @@ inline void printToConsole(const std::string& input, const std::vector<std::stri
     std::shared_ptr<Disassembler> disasm;
     make_disassembler(contents, &disasm, { &out });
 
-    const voidwalk::Arch arch = disasm->architecture();
-    if (arch != voidwalk::Arch::X86 && arch != voidwalk::Arch::X86_64)
-        throw std::runtime_error(input + ": there is no " + disasm->getArchitecture() + " decoder yet");
-    // Ask the decoder for one instruction: decode() would only find out after the
-    // outputs were truncated. It clears the row this leaves behind.
-    const auto& text = disasm->getSections().text;
-    if (text.empty()) throw std::runtime_error(input + ": no code section found");
-    bool decodes = false, anyBytes = false;
-    for (uint32_t i = 0; i < text.size() && !decodes; ++i) {
-        if (text[i].getSize() == 0 || text[i].getOffset() >= contents.size()) continue;
-        anyBytes = true;
-        decodes = disasm->decodeLine(text[i].getOffset(), text[i].getVaddr(), i) > text[i].getOffset();
-    }
-    if (!anyBytes) throw std::runtime_error(input + ": the code section is empty");
-    if (!decodes) throw std::runtime_error(input + ": the code section holds no complete instruction");
+	requireListing(*disasm, input);
 
     tee.add(console, "standard output");
     for (const std::string& output : outputs) {

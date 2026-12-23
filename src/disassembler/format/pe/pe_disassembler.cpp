@@ -46,8 +46,8 @@ void PE_Disassembler::setHeadersOffsets(std::stop_token stopToken) {
 	// The optional header's Magic says which layout it has; anything but the two known
 	// values leaves the machine's usual one.
 	const uint16_t magic = contents.read_u16(peHeaderOffset + 24);
-	const bool isPe32Plus = magic == 0x20B || (magic != 0x10B && voidwalk::is64Bit(this->arch));
-	pe::parseSections(this->commonSections, this->contents, this->peHeaderOffset, isPe32Plus, imageBase, stopToken);
+	layout64 = magic == 0x20B || (magic != 0x10B && voidwalk::is64Bit(this->arch));
+	pe::parseSections(this->commonSections, this->contents, this->peHeaderOffset, layout64, imageBase, stopToken);
 }
 
 } // namespace voidwalk
